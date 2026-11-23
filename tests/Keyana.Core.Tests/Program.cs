@@ -43,6 +43,9 @@ var tests = new (string Name, Func<Task> Run)[]
     ("时段分钟数据按一天中的位置累加", TimelineMinuteTotalsAggregateByTimeOfDayAsync),
     ("滚动预设的起点会随时间前移", Sync(RollingPresetsDriftTheirStart)),
     ("排除实时分钟时不产生空区间", Sync(TimeOfDaySplitSkipsEmptySegments)),
+    ("详情视野按长度挑选粒度", Sync(TimelineZoomPicksBucketBySpan)),
+    ("详情视野对齐到块边界并限制在一天内", Sync(TimelineZoomNormalizesViewport)),
+    ("详情平移与缩放不会越界", Sync(TimelineZoomPansAndScales)),
     ("按实时分钟切分后查到的分钟数据不缺", TimeOfDaySplitQueriesEndToEndAsync),
     ("同一分钟重启后继续累计", RecorderResumesCurrentMinuteAsync),
     ("保存瞬时失败会退避重试并最终落盘", RecorderRetriesTransientFailureAsync),
@@ -543,6 +546,57 @@ static async Task TotalCountCanExcludeCurrentMinuteAsync()
         Equal(5UL, await repository.QueryTotalCountAsync());
         Equal(2UL, await repository.QueryTotalCountAsync(currentMinute));
     });
+}
+
+static void TimelineZoomPicksBucketBySpan()
+{
+    // 24 小时 → 10 分钟一块（144 块）；6 小时 → 2 分钟（180 块）；1 小时 → 1 分钟（60 块）。
+    Equal(10, TimelineZoom.BucketFor(1440));
+    Equal(2, TimelineZoom.BucketFor(360));
+    Equal(1, TimelineZoom.BucketFor(60));
+    Equal(1, TimelineZoom.BucketFor(10));
+
+    foreach (var span in new[] { 10, 60, 180, 360, 720, 1440 })
+    {
+        Equal(true, span / TimelineZoom.BucketFor(span) <= TimelineZoom.MaxBlocks);
+    }
+}
+
+static void TimelineZoomNormalizesViewport()
+{
+    // 两端吸附到块边界：14:07–14:23 在 10 分钟粒度下变成 14:00–14:30。
+    var snapped = TimelineZoom.Normalize(847, 863, 10);
+    Equal(840, snapped.Start);
+    Equal(870, snapped.End);
+
+    // 超出一天的部分被裁掉，且至少留 10 分钟。
+    var clamped = TimelineZoom.Normalize(-50, 2000, 10);
+    Equal(0, clamped.Start);
+    Equal(1440, clamped.End);
+
+    var tooSmall = TimelineZoom.Normalize(600, 601, 1);
+    Equal(true, tooSmall.End - tooSmall.Start >= TimelineZoom.MinViewportMinutes);
+}
+
+static void TimelineZoomPansAndScales()
+{
+    // 长度不变，撞到两端就停住。
+    var panned = TimelineZoom.Pan(600, 660, 100);
+    Equal(700, panned.Start);
+    Equal(760, panned.End);
+
+    var atEnd = TimelineZoom.Pan(1380, 1440, 100);
+    Equal(1380, atEnd.Start);
+    Equal(1440, atEnd.End);
+
+    // 缩放围绕中心，且收敛到合法视野。
+    var zoomedIn = TimelineZoom.Scale(600, 660, 0.5, 1);
+    Equal(true, zoomedIn.End - zoomedIn.Start < 60);
+    Equal(true, zoomedIn.End - zoomedIn.Start >= TimelineZoom.MinViewportMinutes);
+
+    var zoomedOut = TimelineZoom.Scale(600, 620, 4, 1);
+    Equal(true, zoomedOut.End - zoomedOut.Start > 20);
+    Equal(true, zoomedOut.End <= 1440);
 }
 
 static void TimeOfDaySplitSkipsEmptySegments()

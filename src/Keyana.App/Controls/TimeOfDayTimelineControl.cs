@@ -65,11 +65,28 @@ public sealed class TimeOfDayTimelineControl : Grid
 
         Children.Add(labels);
 
+        // Grid 是 Panel 不是 Control，没有 MouseDoubleClick；靠点击次数判断双击。
+        _strip.MouseLeftButtonDown += (_, eventArgs) =>
+        {
+            if (eventArgs.ClickCount != 2 || _strip.ActualWidth <= 0)
+            {
+                return;
+            }
+
+            var minute = (int)Math.Clamp(
+                eventArgs.GetPosition(_strip).X / _strip.ActualWidth * MinuteCount, 0, MinuteCount - 1);
+            MinuteDoubleClicked?.Invoke(this, minute);
+            eventArgs.Handled = true;
+        };
+
         Unloaded += (_, _) => _strip.CloseToolTip();
         Loaded += (_, _) => HookTheme();
         Unloaded += (_, _) => UnhookTheme();
         HookTheme();
     }
+
+    /// <summary>双击某一处：参数是「一天中的第几分钟」，供详情浮层定位初始视野。</summary>
+    public event EventHandler<int>? MinuteDoubleClicked;
 
     /// <summary>默认口径：10 分钟采样、10 分钟一块。</summary>
     public void SetData(IReadOnlyList<ulong> counts, HeatPalette palette = HeatPalette.BlueMagenta) =>

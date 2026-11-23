@@ -526,6 +526,7 @@ public partial class MainWindow
 
         UpdateTimelineCaption();
         ApplyTimelineNow();
+        RefreshTimelineDetailData();
         // 分钟级档位的数据会过期（新的一分钟已落盘）：后台补一次，不阻塞界面。
         if (NeedsTimelineMinuteData && TimelineMinutesStale())
         {
