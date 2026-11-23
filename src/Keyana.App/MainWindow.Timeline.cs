@@ -14,6 +14,9 @@ public partial class MainWindow
 {
     private const long SecondsPerDay = 24 * 60 * 60;
 
+    /// <summary>缓存起点允许的漂移量，覆盖滚动预设在两次刷新之间的位移。</summary>
+    private const long MaxTimelineDriftSeconds = 5 * 60;
+
     private int _timelineBucketMinutes = TimeOfDayTimelineControl.DefaultBucketMinutes;
     private ulong[]? _timelineMinuteTotals;
     private long? _timelineMinuteStartUtc;
@@ -77,10 +80,7 @@ public partial class MainWindow
     /// </summary>
     private void ApplyTimelineNow()
     {
-        if (NeedsTimelineMinuteData &&
-            _timelineMinuteTotals is not null &&
-            _selectedRange is { } range &&
-            _timelineMinuteStartUtc == range.StartUtc)
+        if (NeedsTimelineMinuteData && TimelineMinutesUsable())
         {
             var minutes = (ulong[])_timelineMinuteTotals!.Clone();
             AddLiveMinuteToTimeline(minutes);
@@ -93,6 +93,29 @@ public partial class MainWindow
             10,
             NeedsTimelineMinuteData ? TimeOfDayTimelineControl.DefaultBucketMinutes : _timelineBucketMinutes,
             _currentPalette);
+    }
+
+    /// <summary>
+    /// 缓存还能不能用。
+    ///
+    /// 不能要求「缓存起点 == 当前起点」：近 7 日 / 近 30 日 / 最近 10 分钟都是**滚动窗口**，
+    /// 起点每分钟往前挪一格，严格相等永远不成立，细粒度就会一直被退回十分钟档
+    /// （表面上像是「只有 30 / 60 分钟有效」）。只要起点漂移还在保鲜期内就继续用，
+    /// 真正的换范围由 <see cref="RefreshSelectedRangeAsync"/> 里的作废负责。
+    /// </summary>
+    private bool TimelineMinutesUsable()
+    {
+        if (_timelineMinuteTotals is null || _selectedRange is not { } range)
+        {
+            return false;
+        }
+
+        if (_timelineMinuteStartUtc is not { } cachedStart)
+        {
+            return false;
+        }
+
+        return Math.Abs(range.StartUtc - cachedStart) <= MaxTimelineDriftSeconds;
     }
 
     /// <summary>
@@ -111,8 +134,9 @@ public partial class MainWindow
             return true;
         }
 
+        // 单日与近 7 日都只有万级行，一分钟一刷新；再长的范围（「全部」可能十几万行）放宽到五分钟。
         var span = range.EndUtc - range.StartUtc;
-        var maxAge = span <= SecondsPerDay ? TimeSpan.FromSeconds(60) : TimeSpan.FromMinutes(5);
+        var maxAge = span <= 7 * SecondsPerDay ? TimeSpan.FromSeconds(60) : TimeSpan.FromMinutes(5);
         return DateTimeOffset.UtcNow - _timelineMinuteLoadedAt > maxAge;
     }
 

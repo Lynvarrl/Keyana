@@ -41,6 +41,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("十分钟派生汇总正确", TenMinuteRollupIsCorrectAsync),
     ("十分钟时段序列正确处理范围边缘", TenMinuteSeriesHandlesRangeEdgesAsync),
     ("时段分钟数据按一天中的位置累加", TimelineMinuteTotalsAggregateByTimeOfDayAsync),
+    ("滚动预设的起点会随时间前移", Sync(RollingPresetsDriftTheirStart)),
     ("同一分钟重启后继续累计", RecorderResumesCurrentMinuteAsync),
     ("保存瞬时失败会退避重试并最终落盘", RecorderRetriesTransientFailureAsync),
     ("持续保存失败不丢内存数据，恢复后补写", RecorderKeepsDataAfterPersistentFailureAsync),
@@ -540,6 +541,28 @@ static async Task TotalCountCanExcludeCurrentMinuteAsync()
         Equal(5UL, await repository.QueryTotalCountAsync());
         Equal(2UL, await repository.QueryTotalCountAsync(currentMinute));
     });
+}
+
+static void RollingPresetsDriftTheirStart()
+{
+    // 时段条的分钟级缓存曾经要求「缓存起点 == 当前起点」才肯用，结果近 7 日 / 近 30 日 /
+    // 最近 10 分钟这些滚动窗口永远匹配不上，细粒度一直被退回十分钟档。
+    // 这条用例把「谁会漂移、谁不会」钉住，避免以后又把两者混为一谈。
+    var first = new DateTimeOffset(2026, 11, 23, 10, 0, 0, TimeSpan.FromHours(8));
+    var second = first.AddMinutes(1);
+
+    var recent7A = TimeRangeCalculator.ForPreset(TimeRangePreset.Recent7Days, first);
+    var recent7B = TimeRangeCalculator.ForPreset(TimeRangePreset.Recent7Days, second);
+    Equal(60L, recent7B.StartUtc - recent7A.StartUtc);
+
+    var recent10A = TimeRangeCalculator.ForPreset(TimeRangePreset.Recent10, first);
+    var recent10B = TimeRangeCalculator.ForPreset(TimeRangePreset.Recent10, second);
+    Equal(true, recent10A.StartUtc != recent10B.StartUtc);
+
+    // 「今日 / 昨日」固定在本日零点，起点不会随时间移动。
+    var todayA = TimeRangeCalculator.ForPreset(TimeRangePreset.Today, first);
+    var todayB = TimeRangeCalculator.ForPreset(TimeRangePreset.Today, second);
+    Equal(todayA.StartUtc, todayB.StartUtc);
 }
 
 static async Task TimelineMinuteTotalsAggregateByTimeOfDayAsync()
