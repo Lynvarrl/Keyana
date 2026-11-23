@@ -167,20 +167,36 @@ public partial class MainWindow
         try
         {
             var live = _recorder?.GetCurrentSnapshot();
-            ulong[] totals;
-            if (live is not null && live.BucketStartUtc >= range.StartUtc && live.BucketStartUtc < range.EndUtc)
-            {
-                totals = await _repository.QueryTimeOfDayMinuteTotalsAsync(
-                    range.StartUtc, live.BucketStartUtc, _lifetimeCancellation.Token);
-                var afterwards = await _repository.QueryTimeOfDayMinuteTotalsAsync(
-                    live.BucketStartUtc + TimeBuckets.MinuteSeconds, range.EndUtc, _lifetimeCancellation.Token);
-                AddCounts(totals, afterwards);
-            }
-            else
-            {
-                totals = await _repository.QueryTimeOfDayMinuteTotalsAsync(
-                    range.StartUtc, range.EndUtc, _lifetimeCancellation.Token);
-            }
+            var excludedMinute = live is not null &&
+                                 live.BucketStartUtc >= range.StartUtc &&
+                                 live.BucketStartUtc < range.EndUtc
+                ? live.BucketStartUtc
+                : (long?)null;
+
+            // 排除实时那一分钟时可能拆出空段（它常贴着区间右端），交给 TimeOfDayBuckets 过滤，
+            // 否则仓库层会以「结束时间必须晚于开始时间」拒绝整次查询。
+            var segments = excludedMinute is { } minute
+                ? TimeOfDayBuckets.SplitAroundMinute(range.StartUtc, range.EndUtc, minute)
+                : TimeOfDayBuckets.SplitAroundMinute(range.StartUtc, range.EndUtc, long.MinValue);
+
+            // SQLite 的异步接口底下是同步执行，几十万行的「全部」会把界面卡住几百毫秒；
+            // 丢到线程池里跑，界面继续画。
+            var repository = _repository;
+            var totals = await Task.Run(
+                async () =>
+                {
+                    var accumulated = new ulong[TimeOfDayBuckets.MinuteCount];
+                    foreach (var (segmentStart, segmentEnd) in segments)
+                    {
+                        AddCounts(
+                            accumulated,
+                            await repository.QueryTimeOfDayMinuteTotalsAsync(
+                                segmentStart, segmentEnd, _lifetimeCancellation.Token));
+                    }
+
+                    return accumulated;
+                },
+                _lifetimeCancellation.Token);
 
             _timelineMinuteTotals = totals;
             _timelineMinuteStartUtc = range.StartUtc;

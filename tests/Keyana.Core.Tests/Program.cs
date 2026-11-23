@@ -42,6 +42,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("十分钟时段序列正确处理范围边缘", TenMinuteSeriesHandlesRangeEdgesAsync),
     ("时段分钟数据按一天中的位置累加", TimelineMinuteTotalsAggregateByTimeOfDayAsync),
     ("滚动预设的起点会随时间前移", Sync(RollingPresetsDriftTheirStart)),
+    ("排除实时分钟时不产生空区间", Sync(TimeOfDaySplitSkipsEmptySegments)),
+    ("按实时分钟切分后查到的分钟数据不缺", TimeOfDaySplitQueriesEndToEndAsync),
     ("同一分钟重启后继续累计", RecorderResumesCurrentMinuteAsync),
     ("保存瞬时失败会退避重试并最终落盘", RecorderRetriesTransientFailureAsync),
     ("持续保存失败不丢内存数据，恢复后补写", RecorderKeepsDataAfterPersistentFailureAsync),
@@ -540,6 +542,59 @@ static async Task TotalCountCanExcludeCurrentMinuteAsync()
 
         Equal(5UL, await repository.QueryTotalCountAsync());
         Equal(2UL, await repository.QueryTotalCountAsync(currentMinute));
+    });
+}
+
+static void TimeOfDaySplitSkipsEmptySegments()
+{
+    // 线上崩在这里：区间是 [base, base+60)，实时分钟恰好就是 base，
+    // 「实时之后」那一段变成 (base+60, base+60)，空区间被仓库层直接拒绝。
+    Equal(0, TimeOfDayBuckets.SplitAroundMinute(1_000, 1_060, 1_000).Count);
+    Equal(1, TimeOfDayBuckets.SplitAroundMinute(1_000, 1_120, 1_000).Count);
+    Equal(1_060L, TimeOfDayBuckets.SplitAroundMinute(1_000, 1_120, 1_000)[0].StartUtc);
+
+    // 贴着右端：只剩前半段。
+    var tail = TimeOfDayBuckets.SplitAroundMinute(1_000, 1_120, 1_060);
+    Equal(1, tail.Count);
+    Equal(1_000L, tail[0].StartUtc);
+    Equal(1_060L, tail[0].EndUtc);
+
+    // 中间：两段。
+    var middle = TimeOfDayBuckets.SplitAroundMinute(1_000, 1_180, 1_060);
+    Equal(2, middle.Count);
+    Equal(1_120L, middle[1].StartUtc);
+
+    // 不在区间内：原样一段。
+    var outside = TimeOfDayBuckets.SplitAroundMinute(1_000, 1_180, 500);
+    Equal(1, outside.Count);
+    Equal(1_000L, outside[0].StartUtc);
+    Equal(1_180L, outside[0].EndUtc);
+}
+
+static async Task TimeOfDaySplitQueriesEndToEndAsync()
+{
+    await WithRepositoryAsync(async (_, repository) =>
+    {
+        const long baseTime = 1_800_000_000;
+        await repository.UpsertMinuteBucketAsync(
+            new MinuteBucketSnapshot(baseTime, NewCounts((KeyId.A, 2))));
+        await repository.UpsertMinuteBucketAsync(
+            new MinuteBucketSnapshot(baseTime + 60, NewCounts((KeyId.B, 3))));
+
+        // 模拟线上那一刻：区间 [base, base+120)，实时分钟 base+60（贴着右端前一格）。
+        var totals = new ulong[TimeOfDayBuckets.MinuteCount];
+        foreach (var (start, end) in TimeOfDayBuckets.SplitAroundMinute(baseTime, baseTime + 120, baseTime + 60))
+        {
+            var part = await repository.QueryTimeOfDayMinuteTotalsAsync(start, end);
+            for (var index = 0; index < totals.Length; index++)
+            {
+                totals[index] += part[index];
+            }
+        }
+
+        // 实时那一分钟被排除在外（由内存计数补），其余数据一处都不能少。
+        Equal(2UL, totals[LocalMinuteIndex(baseTime)]);
+        Equal(0UL, totals[LocalMinuteIndex(baseTime + 60)]);
     });
 }
 
