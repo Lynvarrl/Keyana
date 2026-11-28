@@ -128,7 +128,8 @@
         </Style>
 
         <Style x:Key="SecondaryButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
-            <Setter Property="Background" Value="{DynamicResource CardAltBackgroundBrush}" />
+            <!-- 静止态不铺底色：只在悬停/按下时由 HoverTint 浮出来。 -->
+            <Setter Property="Background" Value="Transparent" />
             <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
             <Setter Property="FontWeight" Value="Normal" />
             <Setter Property="Template">
@@ -189,7 +190,7 @@
         <!-- 危险操作（完整退出）：平时只有红框红字，悬停才铺一层浅红底。
              不用实心红：这两个按钮就摆在设置页里，实心红块太抢眼，会让人以为必须点。 -->
         <Style x:Key="DangerButtonStyle" TargetType="Button" BasedOn="{StaticResource PrimaryButtonStyle}">
-            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Background" Value="{DynamicResource DangerSoftBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource DangerBrush}" />
             <Setter Property="FontWeight" Value="SemiBold" />
             <Setter Property="Template">
@@ -200,9 +201,9 @@
                                     Background="{TemplateBinding Background}"
                                     CornerRadius="10"
                                     SnapsToDevicePixels="True" />
-                            <!-- 危险操作不用中性泛白：悬停铺一层淡红，松开更深一点，读起来还是「危险」。 -->
-                            <controls:HoverTint CornerRadius="10" Background="{DynamicResource DangerSoftBrush}"
-                                                HoverOpacity="0.85" PressOpacity="1" />
+                            <!-- 静止态就是淡红底（危险操作常驻提示），悬停压深、按下更深。 -->
+                            <controls:HoverTint CornerRadius="10" Background="#FF000000"
+                                                HoverOpacity="0.1" PressOpacity="0.18" />
                             <ContentPresenter Margin="{TemplateBinding Padding}"
                                               HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Grid>
@@ -316,7 +317,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
                         <Grid>
-                            <Border x:Name="Root" Background="{DynamicResource ChipBackgroundBrush}" CornerRadius="10"
+                            <Border x:Name="Root" Background="Transparent" CornerRadius="10"
                                     SnapsToDevicePixels="True" />
                             <controls:HoverTint CornerRadius="10" Background="{DynamicResource OverlayTintBrush}"
                                                 HoverOpacity="0.06" PressOpacity="0.12" />
@@ -347,7 +348,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Grid>
-                            <Border x:Name="Root" Background="{DynamicResource ChipBackgroundBrush}" CornerRadius="10"
+                            <Border x:Name="Root" Background="Transparent" CornerRadius="10"
                                     SnapsToDevicePixels="True" />
                             <controls:HoverTint CornerRadius="10" Background="{DynamicResource OverlayTintBrush}"
                                                 HoverOpacity="0.06" PressOpacity="0.12" />
