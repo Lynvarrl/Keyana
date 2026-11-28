@@ -20,6 +20,7 @@ public partial class MainWindow
     private readonly List<(int Start, int End)> _detailStack = [];
     private int _detailBucket = TimeOfDayTimelineControl.DefaultBucketMinutes;
     private bool _detailUpdating;
+    private bool _detailClosing;
 
     private bool IsTimelineDetailOpen => TimelineDetailOverlay.Visibility == Visibility.Visible;
 
@@ -89,6 +90,7 @@ public partial class MainWindow
         // 这样从 1 分钟粒度点进来不会被突然拉粗。
         _detailBucket = Math.Min(_timelineBucketMinutes, TimelineZoom.BucketFor(TimelineZoom.MinuteCount));
 
+        _detailClosing = false;
         TimelineDetailOverlay.Visibility = Visibility.Visible;
         UpdateDetailStripHeight();
         AnimateTimelineDetailOpen();
@@ -108,7 +110,7 @@ public partial class MainWindow
     {
         // 用根内容的高度而不是窗口高度：窗口还没显示时 ActualHeight 是 0，离屏渲染也量不准。
         var height = (Content as FrameworkElement)?.ActualHeight ?? ActualHeight;
-        TimelineDetailStrip.Height = Math.Clamp(height * 0.40, 150, 520);
+        TimelineDetailStrip.Height = Math.Clamp(height * 0.25, 150, 320);
     }
 
     /// <summary>入场：轻微放大 + 淡入，避免浮层「啪」地一下出现。</summary>
@@ -117,6 +119,8 @@ public partial class MainWindow
         var duration = TimeSpan.FromMilliseconds(170);
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
 
+        // 上一次收起如果被打断，先把残留动画清掉再从头放。
+        ResetDetailVisuals();
         TimelineDetailCard.Opacity = 0;
         TimelineDetailScale.ScaleX = 0.94;
         TimelineDetailScale.ScaleY = 0.94;
@@ -143,11 +147,40 @@ public partial class MainWindow
 
     private void TimelineDetailCloseButton_Click(object sender, RoutedEventArgs eventArgs) => CloseTimelineDetail();
 
+    /// <summary>收起：130ms 淡出 + 略缩，比入场快一点，收得干脆。</summary>
     private void CloseTimelineDetail()
     {
-        TimelineDetailOverlay.Visibility = Visibility.Collapsed;
+        if (!IsTimelineDetailOpen || _detailClosing)
+        {
+            return;
+        }
+
         _detailStack.Clear();
-        // 收起时清掉动画残留，否则下次淡入会从上次的中间值开始。
+        _detailClosing = true;
+
+        var duration = TimeSpan.FromMilliseconds(130);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fade = new DoubleAnimation(TimelineDetailCard.Opacity, 0, duration) { EasingFunction = ease };
+        fade.Completed += (_, _) => FinishTimelineDetailClose();
+
+        TimelineDetailCard.BeginAnimation(OpacityProperty, fade);
+        TimelineDetailScale.BeginAnimation(
+            ScaleTransform.ScaleXProperty, new DoubleAnimation(1, 0.97, duration) { EasingFunction = ease });
+        TimelineDetailScale.BeginAnimation(
+            ScaleTransform.ScaleYProperty, new DoubleAnimation(1, 0.97, duration) { EasingFunction = ease });
+    }
+
+    /// <summary>收起动画结束（或需要立刻收起时）的落地动作。</summary>
+    private void FinishTimelineDetailClose()
+    {
+        TimelineDetailOverlay.Visibility = Visibility.Collapsed;
+        _detailClosing = false;
+        ResetDetailVisuals();
+    }
+
+    /// <summary>把动画残留清干净，否则下次淡入会从上次的中间值开始。</summary>
+    private void ResetDetailVisuals()
+    {
         TimelineDetailCard.BeginAnimation(OpacityProperty, null);
         TimelineDetailScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         TimelineDetailScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);

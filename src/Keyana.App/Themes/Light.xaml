@@ -5,6 +5,7 @@
     <SolidColorBrush x:Key="WindowBackgroundBrush" Color="#F3F5F9" />
     <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#FFFFFF" />
     <SolidColorBrush x:Key="CardBackgroundBrush" Color="#FFFFFF" />
+    <SolidColorBrush x:Key="OverlayTintBrush" Color="#FF000000" />
     <SolidColorBrush x:Key="CardAltBackgroundBrush" Color="#F7F9FC" />
     <SolidColorBrush x:Key="CardBorderBrush" Color="#E4E9F0" />
     <SolidColorBrush x:Key="CardBorderStrongBrush" Color="#D3DAE4" />

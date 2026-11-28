@@ -6,6 +6,8 @@
     <SolidColorBrush x:Key="SidebarBackgroundBrush" Color="#12161C" />
     <SolidColorBrush x:Key="CardBackgroundBrush" Color="#171C24" />
     <SolidColorBrush x:Key="CardAltBackgroundBrush" Color="#1D232C" />
+    <!-- 悬停/按下时铺在控件上的「泛白」色：深色主题加白、浅色主题加黑，配合 HoverTint 的透明度动画。 -->
+    <SolidColorBrush x:Key="OverlayTintBrush" Color="#FFFFFFFF" />
     <SolidColorBrush x:Key="CardBorderBrush" Color="#252C36" />
     <SolidColorBrush x:Key="CardBorderStrongBrush" Color="#333C48" />
     <SolidColorBrush x:Key="DividerBrush" Color="#222932" />
