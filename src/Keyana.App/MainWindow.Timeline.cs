@@ -64,7 +64,7 @@ public partial class MainWindow
     {
         var sameDay = _selectedRange is { } range && range.EndUtc - range.StartUtc <= SecondsPerDay;
         var scope = sameDay ? "所选范围按每天相同的时段汇总" : "所选范围按每天相同的时段累加（多日叠加）";
-        TimelineCaptionText.Text = $"{scope}，每块 {_timelineBucketMinutes} 分钟";
+        TimelineCaptionText.Text = $"{scope}，每块 {_timelineBucketMinutes} 分钟 · 双击查看详情";
     }
 
     /// <summary>

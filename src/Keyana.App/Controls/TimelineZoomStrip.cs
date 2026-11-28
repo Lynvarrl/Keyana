@@ -53,9 +53,6 @@ public sealed class TimelineZoomStrip : FrameworkElement
     /// <summary>拖选完成（松手且选区足够宽）。</summary>
     public event EventHandler<TimelineSelectionEventArgs>? SelectionCompleted;
 
-    /// <summary>右键单击：请求返回上一层。</summary>
-    public event EventHandler? BackRequested;
-
     public int ViewStartMinute => _viewStartMinute;
 
     public int ViewEndMinute => _viewEndMinute;
@@ -371,13 +368,6 @@ public sealed class TimelineZoomStrip : FrameworkElement
         }
 
         SelectionCompleted?.Invoke(this, new TimelineSelectionEventArgs(start, end));
-        eventArgs.Handled = true;
-    }
-
-    protected override void OnMouseRightButtonUp(MouseButtonEventArgs eventArgs)
-    {
-        base.OnMouseRightButtonUp(eventArgs);
-        BackRequested?.Invoke(this, EventArgs.Empty);
         eventArgs.Handled = true;
     }
 

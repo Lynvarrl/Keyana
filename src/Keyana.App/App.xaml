@@ -341,6 +341,15 @@
             </Setter>
         </Style>
 
+        <!-- 可点击的卡片：悬停时描边亮起来，配合手型光标告诉用户「这里能点」。 -->
+        <Style x:Key="ClickableCardStyle" TargetType="Border" BasedOn="{StaticResource CardStyle}">
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
         <!-- 筛选按钮：外观与范围 chip 一致，Tag 设为 Active 时显示为「已启用」。
              用 Button 而不是 RadioButton，因为它不是一组互斥选项，点一次是打开面板。 -->
         <Style x:Key="FilterChipButtonStyle" TargetType="Button">

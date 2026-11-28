@@ -311,8 +311,11 @@
                         </Grid>
                     </Border>
 
-                    <!-- 时段 -->
-                    <Border Grid.Row="4" Style="{StaticResource CardStyle}" Margin="0,14,0,0" Padding="18,16">
+                    <!-- 时段：整张卡片都可以双击进入详情（含标题、说明与空白处）。 -->
+                    <Border Grid.Row="4" x:Name="TimelineCard" Style="{StaticResource ClickableCardStyle}"
+                            Margin="0,14,0,0" Padding="18,16" Cursor="Hand"
+                            MouseLeftButtonDown="TimelineCard_MouseLeftButtonDown"
+                            ToolTip="双击查看时段详情（可按分钟放大）">
                         <StackPanel>
                             <Grid>
                                 <Grid.ColumnDefinitions>
@@ -1054,13 +1057,26 @@
              系统 MessageBox 在深色主题下是一块白框，和界面完全脱节；
              这里用页面内浮层做 modal：盖住整个窗口（含侧边栏）、点遮罩不关闭、
              Esc 等于取消、默认焦点落在「取消」上，避免一路回车退出程序。 -->
-        <!-- 时段详情：双击时段分布打开。纯展示放大，不改统计范围。 -->
+        <!-- 时段详情：双击时段卡片任意位置打开。纯展示放大，不改统计范围。
+             卡片跟着窗口一起缩放（不留 MaxWidth），大屏上条带能铺到两千多像素。 -->
         <Grid x:Name="TimelineDetailOverlay" Grid.ColumnSpan="2" Visibility="Collapsed"
               Background="#C0000000" Focusable="True"
-              PreviewKeyDown="TimelineDetailOverlay_PreviewKeyDown">
-            <Border Style="{StaticResource CardStyle}" Margin="48,40" Padding="20,18" MaxWidth="1180"
-                    VerticalAlignment="Center">
-                <StackPanel>
+              PreviewKeyDown="TimelineDetailOverlay_PreviewKeyDown"
+              PreviewMouseRightButtonUp="TimelineDetailOverlay_PreviewMouseRightButtonUp">
+            <Border x:Name="TimelineDetailCard" Style="{StaticResource CardStyle}"
+                    Margin="24" Padding="22,20" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    RenderTransformOrigin="0.5,0.5">
+                <Border.RenderTransform>
+                    <ScaleTransform x:Name="TimelineDetailScale" ScaleX="1" ScaleY="1" />
+                </Border.RenderTransform>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -1082,17 +1098,18 @@
                         </StackPanel>
                     </Grid>
 
-                    <WrapPanel x:Name="TimelineDetailBreadcrumb" Margin="0,14,0,0" />
+                    <WrapPanel x:Name="TimelineDetailBreadcrumb" Grid.Row="1" Margin="0,14,0,0" />
 
-                    <Border Background="{DynamicResource InputBackgroundBrush}" CornerRadius="10"
+                    <Border Grid.Row="2" Background="{DynamicResource InputBackgroundBrush}" CornerRadius="10"
                             BorderBrush="{DynamicResource CardBorderBrush}" BorderThickness="1"
-                            Margin="0,10,0,0" Padding="10,10,10,6">
-                        <controls:TimelineZoomStrip x:Name="TimelineDetailStrip" Height="150" />
+                            Margin="0,12,0,0" Padding="10,10,10,6">
+                        <controls:TimelineZoomStrip x:Name="TimelineDetailStrip" MinHeight="120" />
                     </Border>
 
-                    <TextBlock Text="左键拖动框选放大 · 右键单击返回上一层 · Esc 关闭 · ←/→ 平移 · +/− 缩放"
+                    <TextBlock Grid.Row="3"
+                               Text="左键拖动框选放大 · 右键单击（任意位置）返回上一层 · Esc 关闭 · ←/→ 平移 · +/− 缩放"
                                Style="{StaticResource CaptionText}" Margin="0,10,0,0" />
-                </StackPanel>
+                </Grid>
             </Border>
         </Grid>
 

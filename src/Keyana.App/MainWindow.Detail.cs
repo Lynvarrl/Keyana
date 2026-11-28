@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media.Animation;
 using System.Windows.Input;
 using System.Windows.Media;
 using Keyana.App.Controls;
@@ -26,29 +27,71 @@ public partial class MainWindow
     {
         TimelineDetailStrip.SelectionCompleted +=
             (_, eventArgs) => PushTimelineViewport(eventArgs.StartMinute, eventArgs.EndMinute);
-        TimelineDetailStrip.BackRequested += (_, _) => GoBackTimelineDetail();
         TimelineDetailBucketPicker.ValueChanged += (_, _) => OnDetailBucketChanged();
-        DailyTimeline.MinuteDoubleClicked += OnTimelineMinuteDoubleClicked;
+        // 浮层打开时窗口被放大：条带高度跟着窗口走，而不是钉死 150。
+        SizeChanged += (_, _) =>
+        {
+            if (IsTimelineDetailOpen)
+            {
+                UpdateDetailStripHeight();
+            }
+        };
     }
 
-    /// <summary>双击时段条：以双击处所在的小时作为初始视野（60 块铺满，立刻可读）。</summary>
-    private async void OnTimelineMinuteDoubleClicked(object? sender, int minuteOfDay) =>
-        await OpenTimelineDetailAsync(minuteOfDay);
-
-    private async Task OpenTimelineDetailAsync(int minuteOfDay)
+    /// <summary>
+    /// 双击时段卡片（任意位置，除控件本身）：进入详情，视野是**整天**。
+    /// 想细看再拖选放大——从全天起步比「猜你想看哪一小时」更不容易错。
+    /// </summary>
+    private async void TimelineCard_MouseLeftButtonDown(object sender, MouseButtonEventArgs eventArgs)
     {
-        if (_selectedRange is null)
+        if (eventArgs.ClickCount != 2 || IsTimelineDetailOpen || _selectedRange is null)
         {
             return;
         }
 
-        var hourStart = Math.Clamp(minuteOfDay / 60 * 60, 0, TimelineZoom.MinuteCount - 60);
+        // 双击「每块」滚轮或关闭按钮时不该进详情：那些控件自己处理点击。
+        if (IsInteractiveAncestor(eventArgs.OriginalSource as DependencyObject))
+        {
+            return;
+        }
+
+        await OpenTimelineDetailAsync();
+    }
+
+    private bool IsInteractiveAncestor(DependencyObject? source)
+    {
+        while (source is not null && !ReferenceEquals(source, TimelineCard))
+        {
+            if (source is System.Windows.Controls.Primitives.ButtonBase or ComboBox or TextBox)
+            {
+                return true;
+            }
+
+            // OriginalSource 可能是 Run 之类的 ContentElement，不能走 VisualTreeHelper。
+            source = source is Visual
+                ? VisualTreeHelper.GetParent(source)
+                : LogicalTreeHelper.GetParent(source);
+        }
+
+        return false;
+    }
+
+    private async Task OpenTimelineDetailAsync()
+    {
+        if (_selectedRange is null || IsTimelineDetailOpen)
+        {
+            return;
+        }
+
         _detailStack.Clear();
         _detailStack.Add((0, TimelineZoom.MinuteCount));
-        _detailStack.Add((hourStart, hourStart + 60));
-        _detailBucket = TimelineZoom.BucketFor(60);
+        // 起始粒度取「卡片当前粒度」和「整天可读粒度」里更细的那个，
+        // 这样从 1 分钟粒度点进来不会被突然拉粗。
+        _detailBucket = Math.Min(_timelineBucketMinutes, TimelineZoom.BucketFor(TimelineZoom.MinuteCount));
 
         TimelineDetailOverlay.Visibility = Visibility.Visible;
+        UpdateDetailStripHeight();
+        AnimateTimelineDetailOpen();
         TimelineDetailOverlay.Focus();
         Keyboard.Focus(TimelineDetailOverlay);
         UpdateTimelineDetail();
@@ -57,12 +100,60 @@ public partial class MainWindow
         UpdateTimelineDetail();
     }
 
+    /// <summary>
+    /// 条带高度随窗口变化：小窗口别挤占其它内容，大窗口（如 2560×1440）给足高度，
+    /// 一眼能看出峰谷的陡缓。上限 520 是实测比较舒服的高度。
+    /// </summary>
+    private void UpdateDetailStripHeight()
+    {
+        // 用根内容的高度而不是窗口高度：窗口还没显示时 ActualHeight 是 0，离屏渲染也量不准。
+        var height = (Content as FrameworkElement)?.ActualHeight ?? ActualHeight;
+        TimelineDetailStrip.Height = Math.Clamp(height * 0.40, 150, 520);
+    }
+
+    /// <summary>入场：轻微放大 + 淡入，避免浮层「啪」地一下出现。</summary>
+    private void AnimateTimelineDetailOpen()
+    {
+        var duration = TimeSpan.FromMilliseconds(170);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+
+        TimelineDetailCard.Opacity = 0;
+        TimelineDetailScale.ScaleX = 0.94;
+        TimelineDetailScale.ScaleY = 0.94;
+
+        TimelineDetailCard.BeginAnimation(
+            OpacityProperty, new DoubleAnimation(0, 1, duration) { EasingFunction = ease });
+        TimelineDetailScale.BeginAnimation(
+            ScaleTransform.ScaleXProperty, new DoubleAnimation(0.94, 1, duration) { EasingFunction = ease });
+        TimelineDetailScale.BeginAnimation(
+            ScaleTransform.ScaleYProperty, new DoubleAnimation(0.94, 1, duration) { EasingFunction = ease });
+    }
+
+    /// <summary>右键在浮层的任何位置（含空白与遮罩）都算「返回上一层」。</summary>
+    private void TimelineDetailOverlay_PreviewMouseRightButtonUp(object sender, MouseButtonEventArgs eventArgs)
+    {
+        if (!IsTimelineDetailOpen)
+        {
+            return;
+        }
+
+        GoBackTimelineDetail();
+        eventArgs.Handled = true;
+    }
+
     private void TimelineDetailCloseButton_Click(object sender, RoutedEventArgs eventArgs) => CloseTimelineDetail();
 
     private void CloseTimelineDetail()
     {
         TimelineDetailOverlay.Visibility = Visibility.Collapsed;
         _detailStack.Clear();
+        // 收起时清掉动画残留，否则下次淡入会从上次的中间值开始。
+        TimelineDetailCard.BeginAnimation(OpacityProperty, null);
+        TimelineDetailScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        TimelineDetailScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        TimelineDetailCard.Opacity = 1;
+        TimelineDetailScale.ScaleX = 1;
+        TimelineDetailScale.ScaleY = 1;
     }
 
     private void TimelineDetailOverlay_PreviewKeyDown(object sender, KeyEventArgs eventArgs)
