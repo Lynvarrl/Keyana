@@ -312,15 +312,11 @@
                     </Border>
 
                     <!-- 时段：整张卡片都可以双击进入详情（含标题、说明与空白处）。 -->
+                    <!-- 可双击进详情，但整卡不做悬停泛白：这块面积大，一变亮反而干扰读图。 -->
                     <Border Grid.Row="4" x:Name="TimelineCard" Style="{StaticResource CardStyle}"
-                            Margin="0,14,0,0" Padding="0" Cursor="Hand"
+                            Margin="0,14,0,0" Padding="18,16" Cursor="Hand"
                             MouseLeftButtonDown="TimelineCard_MouseLeftButtonDown">
-                        <Grid>
-                            <!-- 悬停泛白铺满整张卡片（含内边距），不是只覆盖内容区。 -->
-                            <controls:HoverTint Host="{Binding ElementName=TimelineCard}" CornerRadius="16"
-                                                Background="{DynamicResource OverlayTintBrush}"
-                                                HoverOpacity="0.04" PressOpacity="0.07" />
-                        <StackPanel Margin="18,16">
+                        <StackPanel>
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -342,7 +338,6 @@
                             </Grid>
                             <controls:TimeOfDayTimelineControl x:Name="DailyTimeline" Margin="2,16,2,0" />
                         </StackPanel>
-                        </Grid>
                     </Border>
 
                     <!-- 鼠标 + 每日活跃 -->
