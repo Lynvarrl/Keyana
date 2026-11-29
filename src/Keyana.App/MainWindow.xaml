@@ -1267,7 +1267,7 @@
                             <StackPanel>
                                 <TextBlock Text="隐私与数据格式" Style="{StaticResource CardTitleText}" />
                                 <TextBlock TextWrapping="Wrap" Style="{StaticResource BodySecondaryText}" Margin="0,6,0,0"
-                                           Text="数据库只保存每一分钟内各按键或按钮的累计次数、滚轮滚动距离与滑动手势次数，不记录输入内容、输入顺序、正在使用的应用或鼠标位置；无需账号，不连接服务器。" />
+                                           Text="数据库只保存每一分钟内各按键或按钮的累计次数、滚轮滚动距离与滑动手势次数，不记录输入内容、输入顺序或鼠标位置；默认不记录正在使用的应用，开启「采集前台应用名」后只记录前台进程名，不记录窗口标题；无需账号，不连接服务器。" />
                             </StackPanel>
 
                             <!-- 构建信息：不新开页面或弹窗，作为「关于」区域的辅助信息贴在卡片右下角，
