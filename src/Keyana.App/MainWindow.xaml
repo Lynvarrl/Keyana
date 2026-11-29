@@ -755,11 +755,28 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
-                                <StackPanel>
-                                    <TextBlock Text="应用列表" Style="{StaticResource CardTitleText}" />
-                                    <TextBlock x:Name="AppsListHintText" Text="按前台时长排序"
-                                               Style="{StaticResource CaptionText}" Margin="0,3,0,0" />
-                                </StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel>
+                                        <TextBlock Text="应用列表" Style="{StaticResource CardTitleText}" />
+                                        <TextBlock x:Name="AppsListHintText" Text="按前台时长排序"
+                                                   Style="{StaticResource CaptionText}" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center"
+                                                Margin="8,0,0,0">
+                                        <RadioButton x:Name="AppsSortForegroundChip" Content="前台时长" Tag="Foreground"
+                                                     GroupName="AppsSort" Style="{StaticResource ChipStyle}"
+                                                     IsChecked="True" ToolTip="按应用在前台的总时长排序"
+                                                     Checked="AppsSortChip_Checked" />
+                                        <RadioButton x:Name="AppsSortActiveChip" Content="活跃时长" Tag="Active"
+                                                     GroupName="AppsSort" Style="{StaticResource ChipStyle}"
+                                                     ToolTip="只按其中有输入的时长排序"
+                                                     Checked="AppsSortChip_Checked" />
+                                    </StackPanel>
+                                </Grid>
 
                                 <Grid Grid.Row="1" Margin="0,10,0,0">
                                     <ListBox x:Name="AppsListBox" MaxHeight="520" Background="Transparent"

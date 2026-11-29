@@ -22,6 +22,8 @@ public partial class MainWindow
     private (long StartUtc, long EndUtc)? _appsRange;
     private bool _appsRangeClamped;
     private TimeRangePreset _appsPreset = TimeRangePreset.Recent7Days;
+    /// <summary>应用列表排序口径：false 按前台时长，true 按活跃时长。仅影响展示，不写设置。</summary>
+    private bool _appsSortByActive;
     private (DateTime Start, DateTime End)? _customAppsInput;
     private string? _appsSelectedApp;
     private bool _appsRefreshRunning;
@@ -210,16 +212,14 @@ public partial class MainWindow
 
             _appsUsageByKey = byKey;
 
-            var rows = byKey.Values
-                .OrderByDescending(usage => usage.ForegroundMs)
-                .ThenByDescending(usage => usage.TotalCount)
+            var rows = SortAppRows(byKey.Values
                 .Select(usage => new AppRow(
-                    usage.AppName,
+                    usage,
                     AppDisplayNames.Resolve(usage.AppName),
                     FormatAppDuration(usage.ForegroundMs),
                     $"活跃 {FormatAppDuration(usage.ActiveMs)}",
                     $"{usage.TotalCount:N0} 次",
-                    usage.ActiveShare * 100d))
+                    usage.ActiveShare * 100d)))
                 .ToArray();
 
             var previous = _appsSelectedApp;
@@ -232,22 +232,7 @@ public partial class MainWindow
 
             if (listChanged)
             {
-                _appsSuppressSelection = true;
-                try
-                {
-                    AppsListBox.ItemsSource = rows;
-                    var index = Array.FindIndex(rows, row => row.Key == previous);
-                    if (index < 0 && rows.Length > 0)
-                    {
-                        index = 0;
-                    }
-
-                    AppsListBox.SelectedIndex = index;
-                }
-                finally
-                {
-                    _appsSuppressSelection = false;
-                }
+                SetAppsListItems(rows, previous);
 
                 AppsEmptyText.Visibility = rows.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
                 AppsEmptyText.Text = _settings?.EnableAppTracking == true
@@ -286,6 +271,72 @@ public partial class MainWindow
         finally
         {
             _appsRefreshRunning = false;
+        }
+    }
+
+    /// <summary>
+    /// 切换应用列表的排序口径。已有行直接重排，不重新查库；详情与选中应用保持不变。
+    /// </summary>
+    private void AppsSortChip_Checked(object sender, RoutedEventArgs eventArgs)
+    {
+        if (!_uiReady || sender is not RadioButton { Tag: string tag })
+        {
+            return;
+        }
+
+        var byActive = tag == "Active";
+        if (_appsSortByActive == byActive)
+        {
+            return;
+        }
+
+        _appsSortByActive = byActive;
+        AppsListHintText.Text = byActive ? "按活跃时长排序" : "按前台时长排序";
+
+        if (AppsListBox.ItemsSource is not IEnumerable<AppRow> current)
+        {
+            return;
+        }
+
+        SetAppsListItems(SortAppRows(current).ToArray(), _appsSelectedApp);
+    }
+
+    /// <summary>前台口径保持原有顺序；活跃口径先看活跃时长，再以前台时长与输入量打破并列。</summary>
+    private IOrderedEnumerable<AppRow> SortAppRows(IEnumerable<AppRow> rows)
+    {
+        if (_appsSortByActive)
+        {
+            return rows
+                .OrderByDescending(row => row.Usage.ActiveMs)
+                .ThenByDescending(row => row.Usage.ForegroundMs)
+                .ThenByDescending(row => row.Usage.TotalCount)
+                .ThenBy(row => row.Key, StringComparer.Ordinal);
+        }
+
+        return rows
+            .OrderByDescending(row => row.Usage.ForegroundMs)
+            .ThenByDescending(row => row.Usage.TotalCount)
+            .ThenBy(row => row.Key, StringComparer.Ordinal);
+    }
+
+    /// <summary>替换列表内容并尽量保留原选中项；选中项消失时才落到第一行。</summary>
+    private void SetAppsListItems(AppRow[] rows, string? preferredKey)
+    {
+        _appsSuppressSelection = true;
+        try
+        {
+            AppsListBox.ItemsSource = rows;
+            var index = Array.FindIndex(rows, row => row.Key == preferredKey);
+            if (index < 0 && rows.Length > 0)
+            {
+                index = 0;
+            }
+
+            AppsListBox.SelectedIndex = index;
+        }
+        finally
+        {
+            _appsSuppressSelection = false;
         }
     }
 
@@ -582,11 +633,15 @@ public partial class MainWindow
     }
 }
 
-/// <summary>应用列表的一行。键是存储里的原始应用名，显示名只用于展示。</summary>
+/// <summary>应用列表的一行。保留原始 <see cref="AppUsage"/>，切换排序时无需重新查询。</summary>
 internal sealed record AppRow(
-    string Key,
+    AppUsage Usage,
     string DisplayName,
     string ForegroundText,
     string ActiveText,
     string CountText,
-    double Share);
+    double Share)
+{
+    /// <summary>存储里的原始应用名，显示名只用于展示。</summary>
+    public string Key => Usage.AppName;
+}
