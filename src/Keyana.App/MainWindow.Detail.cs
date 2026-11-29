@@ -87,9 +87,9 @@ public partial class MainWindow
 
         _detailStack.Clear();
         _detailStack.Add((0, TimelineZoom.MinuteCount));
-        // 起始粒度取「卡片当前粒度」和「整天可读粒度」里更细的那个，
-        // 这样从 1 分钟粒度点进来不会被突然拉粗。
-        _detailBucket = Math.Min(_timelineBucketMinutes, TimelineZoom.BucketFor(TimelineZoom.MinuteCount));
+        // 粒度完全继承卡片设定：进来之后缩放、拖选、平移都不再改它，
+        // 只有详情里的「每块」选择器手动调了才变。
+        _detailBucket = _timelineBucketMinutes;
 
         _detailClosing = false;
         TimelineDetailOverlay.Visibility = Visibility.Visible;
@@ -226,7 +226,7 @@ public partial class MainWindow
         eventArgs.Handled = true;
     }
 
-    /// <summary>拖选放大：压一层新视野。比当前视野还宽或太窄的拖选直接忽略。</summary>
+    /// <summary>拖选放大：压一层新视野，粒度保持不变。比当前视野还宽或太窄的拖选直接忽略。</summary>
     private void PushTimelineViewport(int startMinute, int endMinute)
     {
         if (_detailStack.Count == 0)
@@ -235,14 +235,12 @@ public partial class MainWindow
         }
 
         var current = _detailStack[^1];
-        var bucket = TimelineZoom.BucketFor(endMinute - startMinute);
-        var (start, end) = TimelineZoom.Normalize(startMinute, endMinute, bucket);
+        var (start, end) = TimelineZoom.Normalize(startMinute, endMinute, _detailBucket);
         if (end - start >= current.End - current.Start)
         {
             return;
         }
 
-        _detailBucket = bucket;
         _detailStack.Add((start, end));
         UpdateTimelineDetail();
     }
@@ -254,7 +252,6 @@ public partial class MainWindow
             return;
         }
 
-        _detailBucket = Math.Min(_detailBucket, TimelineZoom.BucketFor(viewport.End - viewport.Start));
         _detailStack[^1] = viewport;
         UpdateTimelineDetail();
     }

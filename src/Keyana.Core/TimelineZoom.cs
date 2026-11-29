@@ -1,8 +1,8 @@
 namespace Keyana.Core;
 
 /// <summary>
-/// 时段详情（放大镜）里的视野与粒度换算：把「一天中的一段时间」收敛成合法视野，
-/// 并决定这段时间里每块画几分钟。
+/// 时段详情（放大镜）里的视野换算：把「一天中的一段时间」收敛成合法视野。
+/// 粒度由调用方固定（用户设定的值），这里只按块边界吸附，不再自动改粒度。
 ///
 /// 纯计算，不碰界面——这样「拖选半个块」「缩到零长度」「撞到边界」这些边界情况都能直接测。
 /// </summary>
@@ -71,13 +71,13 @@ public static class TimelineZoom
         return (start, start + length);
     }
 
-    /// <summary>把视野比例地缩放到某个中心点（供 +/- 缩放使用）。</summary>
+    /// <summary>把视野比例地缩放到某个中心点（供 +/- 缩放使用）。粒度保持不变，只改视野。</summary>
     public static (int Start, int End) Scale(int startMinute, int endMinute, double factor, int bucketMinutes)
     {
         var center = (startMinute + endMinute) / 2d;
         var length = Math.Max(MinViewportMinutes, (endMinute - startMinute) * factor);
         var start = (int)Math.Round(center - (length / 2));
         var end = (int)Math.Round(center + (length / 2));
-        return Normalize(start, end, Math.Min(bucketMinutes, BucketFor((int)Math.Round(length))));
+        return Normalize(start, end, bucketMinutes);
     }
 }

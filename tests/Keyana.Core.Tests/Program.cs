@@ -583,6 +583,11 @@ static void TimelineZoomNormalizesViewport()
 
     var tooSmall = TimelineZoom.Normalize(600, 601, 1);
     Equal(true, tooSmall.End - tooSmall.Start >= TimelineZoom.MinViewportMinutes);
+
+    // 粒度比最小视野还粗时，下限是「一块」：60 分钟粒度最深缩到一小时。
+    var oneBlock = TimelineZoom.Normalize(600, 601, 60);
+    Equal(600, oneBlock.Start);
+    Equal(660, oneBlock.End);
 }
 
 static void TimelineZoomPansAndScales()
@@ -604,6 +609,12 @@ static void TimelineZoomPansAndScales()
     var zoomedOut = TimelineZoom.Scale(600, 620, 4, 1);
     Equal(true, zoomedOut.End - zoomedOut.Start > 20);
     Equal(true, zoomedOut.End <= 1440);
+
+    // 粒度由用户固定：缩放只改视野并按块边界吸附，不再按长度自动挑更细的桶。
+    // 旧行为会把 10 分钟粒度自动换成 1 分钟，得到 (615, 645)。
+    var coarse = TimelineZoom.Scale(600, 660, 0.5, 10);
+    Equal(610, coarse.Start);
+    Equal(650, coarse.End);
 }
 
 static void TimeOfDaySplitSkipsEmptySegments()
