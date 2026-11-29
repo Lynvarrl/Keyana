@@ -51,7 +51,7 @@ public partial class MainWindow
         }
 
         // 双击「每块」滚轮或关闭按钮时不该进详情：那些控件自己处理点击。
-        if (IsInteractiveAncestor(eventArgs.OriginalSource as DependencyObject))
+        if (IsInteractiveAncestor(eventArgs.OriginalSource as DependencyObject, TimelineCard))
         {
             return;
         }
@@ -59,9 +59,10 @@ public partial class MainWindow
         await OpenTimelineDetailAsync();
     }
 
-    private bool IsInteractiveAncestor(DependencyObject? source)
+    /// <summary>双击源到卡片根之间是否隔着会自己处理点击的控件（按钮、下拉、输入框）。</summary>
+    private static bool IsInteractiveAncestor(DependencyObject? source, DependencyObject root)
     {
-        while (source is not null && !ReferenceEquals(source, TimelineCard))
+        while (source is not null && !ReferenceEquals(source, root))
         {
             if (source is System.Windows.Controls.Primitives.ButtonBase or ComboBox or TextBox)
             {

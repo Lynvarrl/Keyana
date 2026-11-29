@@ -258,6 +258,7 @@ public partial class MainWindow
         {
             var (start, end) = SelectedRangeLocalDates();
             ActivityStrip.SetHighlight(start, end);
+            SyncDailyDetail();
             return;
         }
 
@@ -310,6 +311,7 @@ public partial class MainWindow
         var shown = days.Count > MaxActivityBars ? days.Skip(days.Count - MaxActivityBars).ToArray() : days;
         var highlight = SelectedRangeLocalDates();
         ActivityStrip.SetData(shown, highlight.Start, highlight.End);
+        SyncDailyDetail();
         ActivitySummaryText.Text = shown.Count == 0
             ? "所选区间暂无数据"
             : days.Count > MaxActivityBars

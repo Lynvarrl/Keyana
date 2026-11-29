@@ -383,7 +383,9 @@
                             </StackPanel>
                         </Border>
 
-                        <Border Grid.Column="1" x:Name="ActivityCard" Style="{StaticResource CardStyle}" Padding="18,16">
+                        <!-- 整卡双击进详情（纯镜像放大）；日期选择器与预设胶囊上双击不触发。 -->
+                        <Border Grid.Column="1" x:Name="ActivityCard" Style="{StaticResource CardStyle}" Padding="18,16"
+                                Cursor="Hand" MouseLeftButtonDown="DailyCard_MouseLeftButtonDown">
                             <Grid>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
@@ -399,7 +401,7 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                         <TextBlock Text="每日活跃" Style="{StaticResource CardTitleText}" />
-                                        <TextBlock Text="每根柱 = 一天 · 淡蓝底 = 主统计范围"
+                                        <TextBlock Text="每根柱 = 一天 · 淡蓝底 = 主统计范围 · 双击放大"
                                                    Style="{StaticResource CaptionText}" Margin="0,3,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                     <controls:DateRangePicker x:Name="ActivityRangePicker" Grid.Column="1"
@@ -644,10 +646,12 @@
                                 </StackPanel>
                             </Border>
 
-                            <Border Style="{StaticResource CardStyle}" Padding="18,16" Margin="0,14,0,0">
+                            <!-- 与概览页「每日活跃」同一套双击详情，镜像的是分析页自己的范围。 -->
+                            <Border x:Name="AnalysisDailyCard" Style="{StaticResource CardStyle}" Padding="18,16" Margin="0,14,0,0"
+                                    Cursor="Hand" MouseLeftButtonDown="DailyCard_MouseLeftButtonDown">
                                 <StackPanel>
                                     <TextBlock Text="每日输入" Style="{StaticResource CardTitleText}" />
-                                    <TextBlock Text="悬停查看当天详情" Style="{StaticResource CaptionText}" Margin="0,3,0,0" />
+                                    <TextBlock Text="悬停查看当天详情 · 双击放大" Style="{StaticResource CaptionText}" Margin="0,3,0,0" />
                                     <controls:DailyActivityControl x:Name="AnalysisDailyStrip" Margin="0,14,0,0" />
                                 </StackPanel>
                             </Border>
@@ -1402,6 +1406,51 @@
 
                     <TextBlock Grid.Row="3"
                                Text="左键拖动框选放大 · 右键单击（任意位置）返回上一层 · Esc 关闭 · ←/→ 平移 · +/− 缩放"
+                               Style="{StaticResource CaptionText}" Margin="0,10,0,0" />
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- 每日活跃详情：双击「每日活跃 / 每日输入」卡片打开。纯镜像放大，不带缩放与粒度，
+             数据、配色与主统计范围高亮都照搬源卡片。点遮罩、右键、Esc 都关闭。 -->
+        <Grid x:Name="DailyDetailOverlay" Grid.ColumnSpan="2" Visibility="Collapsed"
+              Background="#C0000000" Focusable="True"
+              PreviewKeyDown="DailyDetailOverlay_PreviewKeyDown"
+              PreviewMouseRightButtonUp="DailyDetailOverlay_PreviewMouseRightButtonUp"
+              MouseLeftButtonUp="DailyDetailOverlay_MouseLeftButtonUp">
+            <Border x:Name="DailyDetailCard" Style="{StaticResource CardStyle}"
+                    Margin="24" Padding="22,20" HorizontalAlignment="Stretch" VerticalAlignment="Center"
+                    RenderTransformOrigin="0.5,0.5">
+                <Border.RenderTransform>
+                    <ScaleTransform x:Name="DailyDetailScale" ScaleX="1" ScaleY="1" />
+                </Border.RenderTransform>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock x:Name="DailyDetailTitleText" Text="每日活跃 · 详情"
+                                       Style="{StaticResource CardTitleText}" />
+                            <TextBlock x:Name="DailyDetailSubtitleText" Style="{StaticResource CaptionText}"
+                                       Margin="0,3,0,0" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Button x:Name="DailyDetailCloseButton" Grid.Column="1" Content="关闭"
+                                Style="{StaticResource GhostButtonStyle}" Padding="10,5"
+                                VerticalAlignment="Top" Focusable="False"
+                                Click="DailyDetailCloseButton_Click" />
+                    </Grid>
+
+                    <controls:DailyActivityControl x:Name="DailyDetailStrip" Grid.Row="1" Margin="0,14,0,0" />
+
+                    <TextBlock Grid.Row="2" Text="Esc / 右键 / 点击卡片外空白处关闭"
                                Style="{StaticResource CaptionText}" Margin="0,10,0,0" />
                 </Grid>
             </Border>

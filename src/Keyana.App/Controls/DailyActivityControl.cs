@@ -100,6 +100,15 @@ public sealed class DailyActivityControl : Grid
         Render();
     }
 
+    /// <summary>当前展示的数据与状态，供详情浮层做纯镜像放大，不重新查库。</summary>
+    public IReadOnlyList<DailyUsage> Days => _days;
+
+    public DateOnly? HighlightStart => _highlightStart;
+
+    public DateOnly? HighlightEnd => _highlightEnd;
+
+    public HeatPalette Palette => _palette;
+
     /// <summary>与「时段分布」共用同一个热度配色，换配色时两处一起变。</summary>
     public void SetPalette(HeatPalette palette)
     {

@@ -133,6 +133,7 @@ public partial class MainWindow : Window
             _mouseBasis);
         InitializeTimelineControls();
         InitializeTimelineDetail();
+        InitializeDailyDetail();
         ActivityStrip.SetPalette(_currentPalette);
         AnalysisDailyStrip.SetPalette(_currentPalette);
         UpdateGradientBar();

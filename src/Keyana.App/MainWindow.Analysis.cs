@@ -209,6 +209,7 @@ public partial class MainWindow
                 daily.Days.Count > MaxActivityBars
                     ? daily.Days.Skip(daily.Days.Count - MaxActivityBars).ToArray()
                     : daily.Days);
+            SyncDailyDetail();
             _lastAnalysisUiRefresh = DateTimeOffset.UtcNow;
             UpdateAnalysisHint();
         }
