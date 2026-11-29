@@ -15,14 +15,17 @@ namespace Keyana.App.Controls;
 /// 柱高不再表达当天总量：总量差异交给颜色深浅，纵向只表达「这一天什么时候在用电脑」，
 /// 于是每天都是一根等长的柱子，横向对比时段结构而不是总量高低。
 /// 与主统计范围重合的日期会在柱子后面铺一层很淡的强调色，用来对齐两个区间。
+///
+/// 柱区高度自适应：卡片被旁边的卡撑高时（如概览页与「鼠标与滚轮」同行），
+/// 柱区填满剩余高度而不是留一截空白；没有多余高度时（如分析页）退回 96px 保底。
 /// </summary>
 public sealed class DailyActivityControl : Grid
 {
-    private const double BarAreaHeight = 96;
+    private const double MinBarAreaHeight = 96;
     private const byte HighlightAlpha = 40;
 
     private readonly BarLayer _barLayer = new() { IsHitTestVisible = false };
-    private readonly UniformGrid _hitLayer = new() { Height = BarAreaHeight, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly UniformGrid _hitLayer = new();
     private readonly TextBlock _startLabel = new();
     private readonly TextBlock _endLabel = new();
     private readonly TextBlock _emptyLabel = new()
@@ -40,7 +43,7 @@ public sealed class DailyActivityControl : Grid
 
     public DailyActivityControl()
     {
-        RowDefinitions.Add(new RowDefinition { Height = new GridLength(BarAreaHeight) });
+        RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = MinBarAreaHeight });
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(18) });
         RowDefinitions.Add(new RowDefinition { Height = new GridLength(20) });
 
