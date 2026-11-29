@@ -19,6 +19,12 @@ namespace Keyana.Storage;
 /// 不再出现「内存已清空、失败即永久丢数」；</item>
 /// <item>单写线程串行提交，并用每桶单调 revision 校验，保证同一桶的写入不倒退。</item>
 /// </list>
+///
+/// <para>
+/// 2.0 起，同一个分钟桶还带一份**应用维度**的行：按键发生的那一刻就按当前前台应用
+/// 归集（而不是等到写库时再猜），因为一分钟里可能切换过应用，事后无法把整分钟的
+/// 计数拆开。全局表与应用表在同一个待写快照里同生同灭，失败一起重试。
+/// </para>
 /// </summary>
 public sealed class StatisticsRecorder : IAsyncDisposable
 {
@@ -32,6 +38,8 @@ public sealed class StatisticsRecorder : IAsyncDisposable
     private static readonly TimeSpan ShutdownFlushTimeout = TimeSpan.FromSeconds(10);
 
     private readonly IMinuteBucketStore _store;
+    /// <summary>为 null 表示应用维度采集没开：录制器行为与 1.x 完全一致。</summary>
+    private readonly IAppMinuteBucketStore? _appStore;
     private readonly IUtcClock _clock;
     private readonly TimeSpan _flushInterval;
     private readonly object _gate = new();
@@ -41,6 +49,8 @@ public sealed class StatisticsRecorder : IAsyncDisposable
     private readonly Dictionary<long, PendingBucket> _pending = [];
     private readonly Dictionary<long, long> _writtenRevision = [];
     private readonly Dictionary<long, List<FlushWaiter>> _waiters = [];
+    /// <summary>当前分钟里各应用收到的输入与前台毫秒。滚动时整体搬进待写快照。</summary>
+    private readonly Dictionary<string, AppAccumulator> _appCurrent = new(StringComparer.Ordinal);
     private readonly Task _saveWorker;
     private readonly Task _timerWorker;
     private long _currentMinuteStart;
@@ -48,6 +58,8 @@ public sealed class StatisticsRecorder : IAsyncDisposable
     /// <summary>当前分钟累计的原始滚动 delta。与次数同桶、同 revision、同一次写入。</summary>
     private long _currentDistanceUp;
     private long _currentDistanceDown;
+    /// <summary>当前前台应用；按键归属就取它。null 表示不可归属（自身窗口或未开启追踪）。</summary>
+    private string? _currentApp;
     private long _revisionSeed;
     private long _lastSavedUnixSeconds;
     private string? _lastError;
@@ -56,17 +68,34 @@ public sealed class StatisticsRecorder : IAsyncDisposable
 
     private StatisticsRecorder(
         IMinuteBucketStore store,
+        IAppMinuteBucketStore? appStore,
         IUtcClock clock,
         TimeSpan flushInterval,
-        MinuteBucketSnapshot initialBucket)
+        MinuteBucketSnapshot initialBucket,
+        IReadOnlyList<AppMinuteBucketSnapshot> initialAppRows)
     {
         _store = store;
+        _appStore = appStore;
         _clock = clock;
         _flushInterval = flushInterval;
         _currentMinuteStart = initialBucket.BucketStartUtc;
         _currentCounts = (uint[])initialBucket.Counts.Clone();
         _currentDistanceUp = initialBucket.WheelDistanceUp;
         _currentDistanceDown = initialBucket.WheelDistanceDown;
+
+        foreach (var row in initialAppRows)
+        {
+            // 重启后接着累计同一分钟：不把上次已经记下的前台毫秒丢掉。
+            var accumulator = GetAccumulatorLocked(row.AppName);
+            for (var index = 0; index < row.Counts.Length && index < accumulator.Counts.Length; index++)
+            {
+                accumulator.Counts[index] = row.Counts[index];
+            }
+
+            accumulator.ForegroundMs = row.ForegroundMs;
+            accumulator.DistanceUp = row.WheelDistanceUp;
+            accumulator.DistanceDown = row.WheelDistanceDown;
+        }
 
         // 容量 1 + DropWrite：并发触发时只保留一个「有活干」的信号，不堆积。
         _workSignal = Channel.CreateBounded<byte>(new BoundedChannelOptions(1)
@@ -96,6 +125,7 @@ public sealed class StatisticsRecorder : IAsyncDisposable
         IMinuteBucketStore store,
         TimeSpan flushInterval,
         IUtcClock? clock = null,
+        IAppMinuteBucketStore? appStore = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(store);
@@ -108,7 +138,11 @@ public sealed class StatisticsRecorder : IAsyncDisposable
         var currentMinuteStart = TimeBuckets.ToMinuteStart(clock.UtcNow);
         var initialBucket = await store.GetMinuteBucketAsync(currentMinuteStart, cancellationToken)
             ?? new MinuteBucketSnapshot(currentMinuteStart, new uint[KeyCatalog.Count]);
-        return new StatisticsRecorder(store, clock, flushInterval, initialBucket);
+        IReadOnlyList<AppMinuteBucketSnapshot> initialAppRows = appStore is null
+            ? []
+            : await appStore.GetAppMinuteBucketsAsync(currentMinuteStart, cancellationToken);
+        return new StatisticsRecorder(
+            store, appStore, clock, flushInterval, initialBucket, initialAppRows);
     }
 
     /// <summary>
@@ -132,6 +166,15 @@ public sealed class StatisticsRecorder : IAsyncDisposable
             {
                 _currentCounts[keyIndex]++;
             }
+
+            if (_currentApp is { } app)
+            {
+                var accumulator = GetAccumulatorLocked(app);
+                if (accumulator.Counts[keyIndex] < uint.MaxValue)
+                {
+                    accumulator.Counts[keyIndex]++;
+                }
+            }
         }
 
         if (staged)
@@ -147,7 +190,7 @@ public sealed class StatisticsRecorder : IAsyncDisposable
     /// 因此距离和次数一定同生同灭：不会出现「次数写进去了、距离还在内存里」的半份快照。
     ///
     /// 距离是 int64 累加：单分钟收到 1 亿 delta 才需要担心溢出，实际上连 uint32 都用不满。
-    /// 这里不做任何压缩、封顶或对数映射——忠实采集是这条路线的全部意义。
+    /// 这里不做任何压缩、封顶或对数映射——忠实采集是这条路线全部的意义。
     /// </summary>
     /// <param name="up">true 向上滚，false 向下滚。</param>
     /// <param name="delta">原始增量；按绝对值累加，正负由 <paramref name="up"/> 表达。</param>
@@ -177,6 +220,19 @@ public sealed class StatisticsRecorder : IAsyncDisposable
             {
                 _currentDistanceDown = checked(_currentDistanceDown + magnitude);
             }
+
+            if (_currentApp is { } app)
+            {
+                var accumulator = GetAccumulatorLocked(app);
+                if (up)
+                {
+                    accumulator.DistanceUp = checked(accumulator.DistanceUp + magnitude);
+                }
+                else
+                {
+                    accumulator.DistanceDown = checked(accumulator.DistanceDown + magnitude);
+                }
+            }
         }
 
         if (staged)
@@ -185,6 +241,71 @@ public sealed class StatisticsRecorder : IAsyncDisposable
         }
 
         return true;
+    }
+
+    /// <summary>
+    /// 设置当前前台应用。传 null 表示这段时间的输入不归属任何应用
+    /// （Keyana 自己的窗口、或者追踪被关闭），按键仍然进全局表。
+    /// </summary>
+    public void SetForegroundApp(string? appName)
+    {
+        lock (_gate)
+        {
+            if (_state == LifecycleState.Accepting)
+            {
+                _currentApp = string.IsNullOrEmpty(appName) ? null : appName;
+            }
+        }
+    }
+
+    /// <summary>
+    /// 累加一段「某个应用在前台」的时间。区间按整分钟切开，跨分钟的部分分别记到
+    /// 各自的桶里；起点早于当前分钟的残留区间会被裁掉（最多丢 1 秒，发生在
+    /// 定时器与按键滚动竞争的同一边界上）。
+    /// </summary>
+    public void AddForegroundTime(string? appName, long startUnixMs, long endUnixMs)
+    {
+        if (string.IsNullOrEmpty(appName) || endUnixMs <= startUnixMs)
+        {
+            return;
+        }
+
+        var staged = false;
+        lock (_gate)
+        {
+            if (_state != LifecycleState.Accepting)
+            {
+                return;
+            }
+
+            var cursor = Math.Max(startUnixMs, _currentMinuteStart * 1000L);
+            if (endUnixMs <= cursor)
+            {
+                return;
+            }
+
+            MinuteSpan.Split(cursor, endUnixMs, (minuteStartMs, milliseconds) =>
+            {
+                var minuteStart = minuteStartMs / 1000;
+                if (minuteStart > _currentMinuteStart)
+                {
+                    staged |= RollToMinuteLocked(minuteStart);
+                }
+
+                if (minuteStart != _currentMinuteStart)
+                {
+                    return;
+                }
+
+                var accumulator = GetAccumulatorLocked(appName);
+                accumulator.ForegroundMs = checked(accumulator.ForegroundMs + milliseconds);
+            });
+        }
+
+        if (staged)
+        {
+            SignalWorker();
+        }
     }
 
     public MinuteBucketSnapshot GetCurrentSnapshot()
@@ -363,7 +484,16 @@ public sealed class StatisticsRecorder : IAsyncDisposable
             {
                 try
                 {
-                    await _store.UpsertMinuteBucketAsync(snapshot).ConfigureAwait(false);
+                    if (bucket.HasGlobal)
+                    {
+                        await _store.UpsertMinuteBucketAsync(snapshot).ConfigureAwait(false);
+                    }
+
+                    if (_appStore is not null && bucket.AppRows.Count > 0)
+                    {
+                        await _appStore.UpsertAppMinuteBucketsAsync(bucket.AppRows).ConfigureAwait(false);
+                    }
+
                     failure = null;
                     break;
                 }
@@ -432,11 +562,18 @@ public sealed class StatisticsRecorder : IAsyncDisposable
             return false;
         }
 
+        return RollToMinuteLocked(minuteStart);
+    }
+
+    /// <summary>切到指定分钟（一定大于当前分钟），旧桶连同它的应用行一起进待写表。</summary>
+    private bool RollToMinuteLocked(long minuteStart)
+    {
         var staged = TryStageCurrentLocked();
         _currentMinuteStart = minuteStart;
         _currentCounts = new uint[KeyCatalog.Count];
         _currentDistanceUp = 0;
         _currentDistanceDown = 0;
+        _appCurrent.Clear();
         return staged;
     }
 
@@ -455,15 +592,23 @@ public sealed class StatisticsRecorder : IAsyncDisposable
         revision = 0;
 
         // 只有距离、没有次数的一分钟也是有效数据（纯滚动、没敲键），不能当成空桶丢掉。
-        if (CountTotal(_currentCounts) == 0 && _currentDistanceUp == 0 && _currentDistanceDown == 0)
+        var hasGlobal = CountTotal(_currentCounts) != 0 ||
+                        _currentDistanceUp != 0 ||
+                        _currentDistanceDown != 0;
+        var appRows = BuildAppRowsLocked();
+
+        // 应用表允许「零输入但有前台时间」的行；两张表都空才是真的没东西可写。
+        if (!hasGlobal && appRows.Count == 0)
         {
             return false;
         }
 
         if (_pending.TryGetValue(bucketStart, out var existing) &&
+            existing.HasGlobal == hasGlobal &&
             existing.Counts.AsSpan().SequenceEqual(_currentCounts) &&
             existing.DistanceUp == _currentDistanceUp &&
-            existing.DistanceDown == _currentDistanceDown)
+            existing.DistanceDown == _currentDistanceDown &&
+            AppRowsEqual(existing.AppRows, appRows))
         {
             revision = existing.Revision;
             return true;
@@ -471,11 +616,77 @@ public sealed class StatisticsRecorder : IAsyncDisposable
 
         revision = ++_revisionSeed;
         _pending[bucketStart] = new PendingBucket(
+            hasGlobal,
             (uint[])_currentCounts.Clone(),
             _currentDistanceUp,
             _currentDistanceDown,
+            appRows,
             revision);
         return true;
+    }
+
+    /// <summary>
+    /// 生成本分钟的应用行快照。前台时长不足 <see cref="AppTrackingPolicy.MinimumForegroundMs"/>
+    /// 的应用整行丢弃：这些输入仍然算进全局表，只是不进入按应用的分析。
+    /// </summary>
+    private List<AppMinuteBucketSnapshot> BuildAppRowsLocked()
+    {
+        var rows = new List<AppMinuteBucketSnapshot>(_appCurrent.Count);
+        foreach (var (appName, accumulator) in _appCurrent)
+        {
+            if (accumulator.ForegroundMs < AppTrackingPolicy.MinimumForegroundMs)
+            {
+                continue;
+            }
+
+            rows.Add(new AppMinuteBucketSnapshot(
+                _currentMinuteStart,
+                appName,
+                (uint[])accumulator.Counts.Clone(),
+                accumulator.ForegroundMs,
+                accumulator.DistanceUp,
+                accumulator.DistanceDown));
+        }
+
+        rows.Sort(static (left, right) => string.CompareOrdinal(left.AppName, right.AppName));
+        return rows;
+    }
+
+    private static bool AppRowsEqual(
+        IReadOnlyList<AppMinuteBucketSnapshot> existing,
+        IReadOnlyList<AppMinuteBucketSnapshot> current)
+    {
+        if (existing.Count != current.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < existing.Count; index++)
+        {
+            var left = existing[index];
+            var right = current[index];
+            if (!string.Equals(left.AppName, right.AppName, StringComparison.Ordinal) ||
+                left.ForegroundMs != right.ForegroundMs ||
+                left.WheelDistanceUp != right.WheelDistanceUp ||
+                left.WheelDistanceDown != right.WheelDistanceDown ||
+                !left.Counts.AsSpan().SequenceEqual(right.Counts))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private AppAccumulator GetAccumulatorLocked(string appName)
+    {
+        if (!_appCurrent.TryGetValue(appName, out var accumulator))
+        {
+            accumulator = new AppAccumulator();
+            _appCurrent[appName] = accumulator;
+        }
+
+        return accumulator;
     }
 
     private bool TryPeekNextPendingLocked(out long bucketStart, out PendingBucket bucket)
@@ -555,13 +766,36 @@ public sealed class StatisticsRecorder : IAsyncDisposable
         Completed,
     }
 
-    private sealed class PendingBucket(uint[] counts, long distanceUp, long distanceDown, long revision)
+    /// <summary>单分钟内某个应用的累加器：输入、滚轮距离与前台毫秒。</summary>
+    private sealed class AppAccumulator
     {
+        public uint[] Counts { get; } = new uint[KeyCatalog.Count];
+
+        public long ForegroundMs { get; set; }
+
+        public long DistanceUp { get; set; }
+
+        public long DistanceDown { get; set; }
+    }
+
+    private sealed class PendingBucket(
+        bool hasGlobal,
+        uint[] counts,
+        long distanceUp,
+        long distanceDown,
+        IReadOnlyList<AppMinuteBucketSnapshot> appRows,
+        long revision)
+    {
+        /// <summary>false 表示这一分钟只有应用行（纯前台在场、没有任何输入），全局表不该多出一行零数据。</summary>
+        public bool HasGlobal { get; } = hasGlobal;
+
         public uint[] Counts { get; } = counts;
 
         public long DistanceUp { get; } = distanceUp;
 
         public long DistanceDown { get; } = distanceDown;
+
+        public IReadOnlyList<AppMinuteBucketSnapshot> AppRows { get; } = appRows;
 
         public long Revision { get; } = revision;
     }

@@ -77,7 +77,9 @@ public partial class MainWindow
     private void ApplyLayout(KeyLayout layout, bool persist)
     {
         HeatmapKeyboard.SetLayout(layout);
+        AppsHeatmap.SetLayout(layout);
         RenderHeatmap(_counter.GetSnapshot().PressedKeys);
+        RenderAppsHeatmap();
         LayoutHintText.Text = DescribeLayout(layout, _selectedRawCounts);
 
         // 下拉框要跟着走：从设置恢复、导入后自动切换，都要反映到界面上。

@@ -5,9 +5,9 @@ using Microsoft.Data.Sqlite;
 
 namespace Keyana.Storage;
 
-public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore
+public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore, IAppMinuteBucketStore
 {
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     /// <summary>
     /// 版本 n-1 → n 的增量 DDL 清单。新增版本时在这里追加一条
@@ -19,12 +19,32 @@ public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore
     /// v2：滚轮距离从「按格折算的次数」里拆出来，单独两列存原始 delta。
     /// 历史行的两列为 0、旧的格数仍留在 counts 里，不回填、不改写——
     /// 旧数据的口径是历史事实，没有可靠办法还原成真实 delta。
+    ///
+    /// v3：新增应用维度的分钟表。全局 minute_buckets 一行不动，应用表只做旁路记录：
+    /// 历史数据没有应用标签，无法回填，应用页从升级之后才开始有数据。
     /// </summary>
     private static readonly (int TargetVersion, string Sql)[] SchemaMigrations =
     [
         (2, """
             ALTER TABLE minute_buckets ADD COLUMN wheel_distance_up INTEGER NOT NULL DEFAULT 0;
             ALTER TABLE minute_buckets ADD COLUMN wheel_distance_down INTEGER NOT NULL DEFAULT 0;
+            """),
+        (3, """
+            CREATE TABLE IF NOT EXISTS app_minute_buckets (
+                bucket_start_utc INTEGER NOT NULL CHECK(bucket_start_utc % 60 = 0),
+                app_name TEXT NOT NULL,
+                keymap_version INTEGER NOT NULL,
+                counts BLOB NOT NULL,
+                total_count INTEGER NOT NULL CHECK(total_count >= 0),
+                foreground_ms INTEGER NOT NULL CHECK(foreground_ms >= 0),
+                wheel_distance_up INTEGER NOT NULL DEFAULT 0,
+                wheel_distance_down INTEGER NOT NULL DEFAULT 0,
+                updated_at_utc INTEGER NOT NULL,
+                PRIMARY KEY (bucket_start_utc, app_name)
+            ) WITHOUT ROWID;
+
+            CREATE INDEX IF NOT EXISTS idx_app_minute_buckets_app
+                ON app_minute_buckets(app_name, bucket_start_utc);
             """),
     ];
 
@@ -194,6 +214,220 @@ public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore
         }
 
         await RebuildTenMinuteRollupAsync(connection, transaction, snapshot.BucketStartUtc, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<AppMinuteBucketSnapshot>> GetAppMinuteBucketsAsync(
+        long bucketStartUtc,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT app_name, keymap_version, counts, foreground_ms,
+                   wheel_distance_up, wheel_distance_down
+            FROM app_minute_buckets
+            WHERE bucket_start_utc = $start;
+            """;
+        command.Parameters.AddWithValue("$start", bucketStartUtc);
+
+        var rows = new List<AppMinuteBucketSnapshot>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ValidateKeyMapVersion(reader.GetInt32(1));
+            rows.Add(new AppMinuteBucketSnapshot(
+                bucketStartUtc,
+                reader.GetString(0),
+                CountVectorCodec.Decode((byte[])reader[2]),
+                reader.GetInt64(3),
+                reader.GetInt64(4),
+                reader.GetInt64(5)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// 整批覆盖写入同一分钟的应用行。行数等于该分钟内出现过的应用数（通常个位数），
+    /// 所以一次事务 + 复用同一条命令即可，不需要分批。
+    /// </summary>
+    public async Task UpsertAppMinuteBucketsAsync(
+        IReadOnlyList<AppMinuteBucketSnapshot> rows,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(rows);
+        if (rows.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var row in rows)
+        {
+            ValidateAppSnapshot(row);
+        }
+
+        var updatedAt = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction =
+            (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            INSERT INTO app_minute_buckets (
+                bucket_start_utc, app_name, keymap_version, counts, total_count,
+                foreground_ms, wheel_distance_up, wheel_distance_down, updated_at_utc)
+            VALUES ($start, $app, $keymap, $counts, $total, $foreground, $distanceUp, $distanceDown, $updated)
+            ON CONFLICT(bucket_start_utc, app_name) DO UPDATE SET
+                keymap_version = excluded.keymap_version,
+                counts = excluded.counts,
+                total_count = excluded.total_count,
+                foreground_ms = excluded.foreground_ms,
+                wheel_distance_up = excluded.wheel_distance_up,
+                wheel_distance_down = excluded.wheel_distance_down,
+                updated_at_utc = excluded.updated_at_utc;
+            """;
+
+        var startParameter = command.Parameters.Add("$start", SqliteType.Integer);
+        var appParameter = command.Parameters.Add("$app", SqliteType.Text);
+        var keyMapParameter = command.Parameters.Add("$keymap", SqliteType.Integer);
+        var countsParameter = command.Parameters.Add("$counts", SqliteType.Blob);
+        var totalParameter = command.Parameters.Add("$total", SqliteType.Integer);
+        var foregroundParameter = command.Parameters.Add("$foreground", SqliteType.Integer);
+        var distanceUpParameter = command.Parameters.Add("$distanceUp", SqliteType.Integer);
+        var distanceDownParameter = command.Parameters.Add("$distanceDown", SqliteType.Integer);
+        var updatedParameter = command.Parameters.Add("$updated", SqliteType.Integer);
+
+        foreach (var row in rows)
+        {
+            startParameter.Value = row.BucketStartUtc;
+            appParameter.Value = row.AppName;
+            keyMapParameter.Value = CountVectorCodec.KeyMapVersion;
+            countsParameter.Value = CountVectorCodec.Encode(row.Counts);
+            totalParameter.Value = checked((long)row.TotalCount);
+            foregroundParameter.Value = row.ForegroundMs;
+            distanceUpParameter.Value = row.WheelDistanceUp;
+            distanceDownParameter.Value = row.WheelDistanceDown;
+            updatedParameter.Value = updatedAt;
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// 应用列表：按应用汇总总输入、前台时长、活跃时长（只统计有输入的分钟）。
+    /// 三种聚合一次扫完，避免列表与详情各查一遍。
+    /// </summary>
+    public async Task<IReadOnlyList<AppUsage>> QueryAppUsageAsync(
+        long startUtc,
+        long endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ValidateRange(startUtc, endUtc);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT app_name,
+                   COALESCE(SUM(total_count), 0),
+                   COALESCE(SUM(foreground_ms), 0),
+                   COALESCE(SUM(CASE WHEN total_count > 0 THEN foreground_ms ELSE 0 END), 0)
+            FROM app_minute_buckets
+            WHERE bucket_start_utc >= $start AND bucket_start_utc < $end
+            GROUP BY app_name;
+            """;
+        command.Parameters.AddWithValue("$start", startUtc);
+        command.Parameters.AddWithValue("$end", endUtc);
+
+        var rows = new List<AppUsage>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            rows.Add(new AppUsage(
+                reader.GetString(0),
+                checked((ulong)reader.GetInt64(1)),
+                reader.GetInt64(2),
+                reader.GetInt64(3)));
+        }
+
+        return rows;
+    }
+
+    /// <summary>单个应用在区间内的按键计数。没有十分钟汇总，跨度由界面限制在 90 天以内。</summary>
+    public async Task<StatisticsAggregate> QueryAppAggregateAsync(
+        string appName,
+        long startUtc,
+        long endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(appName);
+        ValidateRange(startUtc, endUtc);
+        var totals = new ulong[KeyCatalog.Count];
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT keymap_version, counts
+            FROM app_minute_buckets
+            WHERE app_name = $app
+              AND bucket_start_utc >= $start AND bucket_start_utc < $end;
+            """;
+        command.Parameters.AddWithValue("$app", appName);
+        command.Parameters.AddWithValue("$start", startUtc);
+        command.Parameters.AddWithValue("$end", endUtc);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ValidateKeyMapVersion(reader.GetInt32(0));
+            AddCounts(totals, CountVectorCodec.Decode((byte[])reader[1]));
+        }
+
+        return new StatisticsAggregate(startUtc, endUtc, totals);
+    }
+
+    /// <summary>单个应用按本地时间的 24 小时分布（1440 个分钟槽位，与全局时段分布同构）。</summary>
+    public async Task<ulong[]> QueryAppTimeOfDayAsync(
+        string appName,
+        long startUtc,
+        long endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(appName);
+        ValidateRange(startUtc, endUtc);
+        var totals = new ulong[1440];
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT bucket_start_utc, total_count
+            FROM app_minute_buckets
+            WHERE app_name = $app
+              AND bucket_start_utc >= $start AND bucket_start_utc < $end;
+            """;
+        command.Parameters.AddWithValue("$app", appName);
+        command.Parameters.AddWithValue("$start", startUtc);
+        command.Parameters.AddWithValue("$end", endUtc);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            var local = DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(0)).ToLocalTime();
+            var index = (local.Hour * 60) + local.Minute;
+            totals[index] = checked(totals[index] + (ulong)reader.GetInt64(1));
+        }
+
+        return totals;
+    }
+
+    /// <summary>清空应用维度数据。只删这张表，全局统计一行不动。</summary>
+    public async Task DeleteAppUsageAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var transaction =
+            (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await ExecuteNonQueryAsync(
+            connection, transaction, "DELETE FROM app_minute_buckets;", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
@@ -783,6 +1017,30 @@ public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore
         if (snapshot.Counts.Length != KeyCatalog.Count)
         {
             throw new ArgumentException("分钟分段计数向量长度不正确。", nameof(snapshot));
+        }
+    }
+
+    private static void ValidateAppSnapshot(AppMinuteBucketSnapshot snapshot)
+    {
+        if (snapshot.BucketStartUtc % TimeBuckets.MinuteSeconds != 0)
+        {
+            throw new ArgumentException("应用分钟行没有对齐到整分钟。", nameof(snapshot));
+        }
+
+        if (snapshot.Counts.Length != KeyCatalog.Count)
+        {
+            throw new ArgumentException("应用分钟行的计数向量长度不正确。", nameof(snapshot));
+        }
+
+        if (string.IsNullOrWhiteSpace(snapshot.AppName) ||
+            snapshot.AppName.Length > AppIdentity.MaxLength)
+        {
+            throw new ArgumentException("应用名不符合规范（空或超长）。", nameof(snapshot));
+        }
+
+        if (snapshot.ForegroundMs < 0)
+        {
+            throw new ArgumentException("应用前台时长不能为负。", nameof(snapshot));
         }
     }
 

@@ -20,6 +20,7 @@ public partial class MainWindow
 
         OverviewPage.Visibility = tag == "Overview" ? Visibility.Visible : Visibility.Collapsed;
         AnalysisPage.Visibility = tag == "Analysis" ? Visibility.Visible : Visibility.Collapsed;
+        AppsPage.Visibility = tag == "Apps" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
         PageScroll.ScrollToTop();
 
@@ -32,6 +33,15 @@ public partial class MainWindow
             }
 
             _ = RefreshAnalysisAsync(force: true);
+        }
+        else if (tag == "Apps")
+        {
+            if (_appsPreset != TimeRangePreset.Custom)
+            {
+                await SyncAppsRangeFromPresetAsync();
+            }
+
+            await RefreshAppsAsync(force: true);
         }
         else if (tag == "Settings")
         {
@@ -151,6 +161,7 @@ public partial class MainWindow
             SnapCheckBox.IsChecked = settings.SnapToTenMinutes;
             LogUnknownCheckBox.IsChecked = settings.LogUnrecognizedInput;
             UnrecognizedLog.Enabled = settings.LogUnrecognizedInput;
+            AppTrackingCheckBox.IsChecked = settings.EnableAppTracking;
             SelectFontFamily(settings.FontFamily);
             SelectFontScale(settings.FontScale);
             // 滚轮两处：窗口值要回填到滑块（保存后热更新走同一条路径），距离系数只影响估算。
@@ -172,6 +183,8 @@ public partial class MainWindow
         UpdateGradientBar();
         // 设置加载完立刻按新的着色基准重画一次：默认值可能与上次保存的不同。
         RenderHeatmap(_counter.GetSnapshot().PressedKeys);
+        // 追踪器可能在存储就绪前就被要求启动：这里再同步一次，已启动时是空操作。
+        ApplyAppTrackingState();
         RefreshStatusVisual();
         _paletteReady = true;
     }

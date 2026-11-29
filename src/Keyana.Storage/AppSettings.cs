@@ -64,6 +64,21 @@ public sealed class AppSettings
     /// </summary>
     public double WheelDpiScale { get; set; } = 1.0;
 
+    /// <summary>
+    /// 是否采集前台应用名。默认关闭：这是一次隐私口径的变化，必须由用户显式开启，
+    /// 关闭时追踪器根本不启动，一个进程名都不会读。
+    /// </summary>
+    public bool EnableAppTracking { get; set; }
+
+    /// <summary>
+    /// 用户确认过的采集范围版本。以后如果扩大采集范围（例如加窗口标题），
+    /// 把这个数字加一，界面会重新征询一次，而不是沿用旧的同意。
+    /// </summary>
+    public int AppTrackingConsentVersion { get; set; }
+
+    /// <summary>首次开启采集的 UTC 秒。应用页用它标出「从什么时候开始有数据」。</summary>
+    public long AppTrackingSinceUtc { get; set; }
+
     public void Validate()
     {
         if (Version != 1)
@@ -123,6 +138,18 @@ public sealed class AppSettings
         if (!double.IsFinite(WheelDpiScale) || WheelDpiScale is < 0.1 or > 10)
         {
             WheelDpiScale = 1.0;
+        }
+
+        // 采集相关字段允许被手工改坏：版本号与起始时刻越界就当没设置过，
+        // 不要让一个负数把应用页的时间范围算成 1970 年。
+        if (AppTrackingConsentVersion < 0)
+        {
+            AppTrackingConsentVersion = 0;
+        }
+
+        if (AppTrackingSinceUtc < 0)
+        {
+            AppTrackingSinceUtc = 0;
         }
     }
 }

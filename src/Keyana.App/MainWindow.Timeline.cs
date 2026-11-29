@@ -85,6 +85,7 @@ public partial class MainWindow
             var minutes = (ulong[])_timelineMinuteTotals!.Clone();
             AddLiveMinuteToTimeline(minutes);
             DailyTimeline.SetData(minutes, 1, _timelineBucketMinutes, _currentPalette);
+            RenderAppsTimeOfDay();
             return;
         }
 
@@ -93,6 +94,9 @@ public partial class MainWindow
             10,
             NeedsTimelineMinuteData ? TimeOfDayTimelineControl.DefaultBucketMinutes : _timelineBucketMinutes,
             _currentPalette);
+
+        // 应用页的时段分布用同一套粒度设置，跟着一起重画。
+        RenderAppsTimeOfDay();
     }
 
     /// <summary>

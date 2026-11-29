@@ -55,6 +55,13 @@ var tests = new (string Name, Func<Task> Run)[]
     ("持续失败时退出仍能完成清理", RecorderDisposeCompletesWhenSaveKeepsFailingAsync),
     ("慢写下不会用旧快照覆盖新数据", RecorderNeverWritesStaleSnapshotAsync),
     ("退出后拒绝新的按键", RecorderRejectsPressesAfterDisposeAsync),
+    ("应用标识规范化只做键不做展示", Sync(AppIdentityNormalizesToStableKeys)),
+    ("前台区间按整分钟切分", Sync(MinuteSpanSplitsAtBoundaries)),
+    ("录制器把按键归到当前前台应用", RecorderAttributesKeysToForegroundAppAsync),
+    ("跨分钟的前台区间分别记账", ForegroundTimeSplitsAcrossMinutesAsync),
+    ("低于 3 秒的前台会话不写应用行但计入全局", ShortForegroundSessionIsDroppedFromAppViewAsync),
+    ("零输入的前台分钟只写应用行", PresenceOnlyMinuteWritesAppRowWithoutGlobalRowAsync),
+    ("应用维度读写与聚合", AppMinuteTablesRoundTripAsync),
     ("旧数据库迁移先把 WAL 并回主库", LegacyMigrationMergesWalBeforeMoveAsync),
     ("旧数据库被占用时拒绝迁移", LegacyMigrationRefusesWhileLockedAsync),
     ("设置文件语法损坏时降级为默认值", CorruptSettingsFallBackToDefaultsAsync),
@@ -79,7 +86,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("手势脉冲可连续计数且不进入按下状态", Sync(WheelImpulseCountsRepeatedly)),
     ("键位表 v6 可往返且旧数据新键位为 0", Sync(CountVectorV6RoundTrips)),
     ("滚轮距离随分钟桶一起落库", WheelDistanceStagesWithMinuteBucketAsync),
-    ("数据库 v1 升级到 v2 保留旧数据", SchemaV1UpgradesToV2Async),
+    ("数据库 v1 升级到最新版本保留旧数据", SchemaV1UpgradesToLatestAsync),
     ("滚轮设置坏值时降级为默认", Sync(WheelSettingsFallBackToDefaults)),
     ("逐日汇总识别活跃日、火热日与逐小时分布", DailyUsageMarksActiveAndFireDaysAsync),
     ("界面设置损坏时降级为默认值", UiSettingsFallBackToDefaultsAsync),
@@ -936,6 +943,191 @@ static async Task RecorderRejectsPressesAfterDisposeAsync()
     Equal(1L, store.TotalFor(minuteStart));
 }
 
+static void AppIdentityNormalizesToStableKeys()
+{
+    // 路径、后缀、大小写都收敛到同一个键：同一个程序不能因为调用点不同变成两条记录。
+    Equal("chrome", AppIdentity.FromProcessName(@"C:\Program Files\Google\Chrome\Application\chrome.exe"));
+    Equal("chrome", AppIdentity.FromProcessName("Chrome.EXE"));
+    Equal("devenv", AppIdentity.FromProcessName("devenv"));
+    Equal("unknown", AppIdentity.FromProcessName(""));
+    Equal("unknown", AppIdentity.FromProcessName(null));
+
+    // 打包应用取包族名，不把 !App 塞进主键。
+    Equal(
+        "microsoft.windowscalculator_8wekyb3d8bbwe",
+        AppIdentity.FromAppUserModelId("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+    Equal("unknown", AppIdentity.FromAppUserModelId("!App"));
+
+    Equal(true, AppIdentity.IsUnknown("unknown"));
+    Equal(false, AppIdentity.IsUnknown("chrome"));
+}
+
+static void MinuteSpanSplitsAtBoundaries()
+{
+    var segments = new List<(long MinuteStart, long Milliseconds)>();
+
+    // 10:00:50 → 10:01:10 跨一次边界，两边各 10 秒。
+    MinuteSpan.Split(1_800_000_050_000, 1_800_000_070_000, (minute, ms) => segments.Add((minute, ms)));
+    Equal(2, segments.Count);
+    Equal(1_800_000_000_000L, segments[0].MinuteStart);
+    Equal(10_000L, segments[0].Milliseconds);
+    Equal(1_800_000_060_000L, segments[1].MinuteStart);
+    Equal(10_000L, segments[1].Milliseconds);
+
+    var emptyCalls = 0;
+    MinuteSpan.Split(100, 100, (_, _) => emptyCalls++);
+    Equal(0, emptyCalls);
+
+    // 刚好落在整分钟上：只有一段，不能凭空多出一段 0 毫秒。
+    segments.Clear();
+    MinuteSpan.Split(1_800_000_060_000, 1_800_000_065_000, (minute, ms) => segments.Add((minute, ms)));
+    Equal(1, segments.Count);
+    Equal(5_000L, segments[0].Milliseconds);
+}
+
+static async Task RecorderAttributesKeysToForegroundAppAsync()
+{
+    var store = new FakeMinuteStore();
+    var appStore = new FakeAppStore();
+    var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_800_000_010));
+    await using var recorder = await StatisticsRecorder.CreateAsync(
+        store, TimeSpan.FromHours(1), clock, appStore);
+
+    recorder.SetForegroundApp("chrome");
+    recorder.RecordKeyPress(KeyId.A);
+    recorder.AddForegroundTime("chrome", 1_800_000_010_000, 1_800_000_016_000);
+
+    recorder.SetForegroundApp("devenv");
+    recorder.RecordKeyPress(KeyId.B);
+    recorder.AddForegroundTime("devenv", 1_800_000_016_000, 1_800_000_019_000);
+
+    await recorder.FlushNowAsync();
+
+    // 全局表仍然是一分钟一行、总数正确。
+    Equal(2L, store.TotalFor(1_800_000_000));
+
+    // 应用表按应用拆开，各自的按键与前台毫秒互不串味。
+    Equal(2, appStore.CountFor(1_800_000_000));
+    var chrome = appStore.Row(1_800_000_000, "chrome")!;
+    Equal(1u, chrome.Counts[(int)KeyId.A]);
+    Equal(0u, chrome.Counts[(int)KeyId.B]);
+    Equal(6_000L, chrome.ForegroundMs);
+
+    var devenv = appStore.Row(1_800_000_000, "devenv")!;
+    Equal(1u, devenv.Counts[(int)KeyId.B]);
+    Equal(3_000L, devenv.ForegroundMs);
+}
+
+static async Task ForegroundTimeSplitsAcrossMinutesAsync()
+{
+    var store = new FakeMinuteStore();
+    var appStore = new FakeAppStore();
+    var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_800_000_050));
+    await using var recorder = await StatisticsRecorder.CreateAsync(
+        store, TimeSpan.FromHours(1), clock, appStore);
+
+    // 50 秒 → 下一分钟 10 秒：两分钟各记各的，不能整段算给开始那一分钟。
+    recorder.AddForegroundTime("chrome", 1_800_000_050_000, 1_800_000_070_000);
+    await recorder.FlushNowAsync();
+
+    Equal(10_000L, appStore.Row(1_800_000_000, "chrome")!.ForegroundMs);
+    Equal(10_000L, appStore.Row(1_800_000_060, "chrome")!.ForegroundMs);
+}
+
+static async Task ShortForegroundSessionIsDroppedFromAppViewAsync()
+{
+    var store = new FakeMinuteStore();
+    var appStore = new FakeAppStore();
+    var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_800_000_010));
+    await using var recorder = await StatisticsRecorder.CreateAsync(
+        store, TimeSpan.FromHours(1), clock, appStore);
+
+    recorder.SetForegroundApp("flash");
+    recorder.RecordKeyPress(KeyId.A);
+    recorder.AddForegroundTime("flash", 1_800_000_010_000, 1_800_000_012_000);
+    await recorder.FlushNowAsync();
+
+    // 只待了 2 秒：应用侧整行丢弃，但全局仍然忠实记下这一次按键。
+    Equal(0, appStore.CountFor(1_800_000_000));
+    Equal(1L, store.TotalFor(1_800_000_000));
+}
+
+static async Task PresenceOnlyMinuteWritesAppRowWithoutGlobalRowAsync()
+{
+    var store = new FakeMinuteStore();
+    var appStore = new FakeAppStore();
+    var clock = new ManualClock(DateTimeOffset.FromUnixTimeSeconds(1_800_000_010));
+    await using var recorder = await StatisticsRecorder.CreateAsync(
+        store, TimeSpan.FromHours(1), clock, appStore);
+
+    // 全程在前台但一个字没敲：应用表要有一行（前台时长），全局表不能多出一行零数据。
+    recorder.AddForegroundTime("chrome", 1_800_000_010_000, 1_800_000_040_000);
+    await recorder.FlushNowAsync();
+
+    var row = appStore.Row(1_800_000_000, "chrome")!;
+    Equal(30_000L, row.ForegroundMs);
+    Equal(0UL, row.TotalCount);
+    Equal(0, store.WriteCountFor(1_800_000_000));
+    Equal(0L, store.TotalFor(1_800_000_000));
+}
+
+static async Task AppMinuteTablesRoundTripAsync()
+{
+    var directory = CreateTestDirectory();
+    var databasePath = Path.Combine(directory, "app-usage.db");
+    const long minute = 1_800_000_000;
+
+    try
+    {
+        using var repository = new KeyanaRepository(databasePath);
+        await repository.InitializeAsync();
+
+        await repository.UpsertAppMinuteBucketsAsync(
+        [
+            new AppMinuteBucketSnapshot(
+                minute, "chrome", NewCounts((KeyId.A, 3)), 60_000, 0, 0),
+            new AppMinuteBucketSnapshot(
+                minute, "devenv", NewCounts((KeyId.B, 5)), 30_000, 0, 0),
+        ]);
+
+        var usage = await repository.QueryAppUsageAsync(minute, minute + 60);
+        Equal(2, usage.Count);
+        var chrome = usage.Single(item => item.AppName == "chrome");
+        Equal(3UL, chrome.TotalCount);
+        Equal(60_000L, chrome.ForegroundMs);
+        Equal(60_000L, chrome.ActiveMs);
+
+        // 零输入的行只累计前台时长，不累计活跃时长。
+        await repository.UpsertAppMinuteBucketsAsync(
+        [
+            new AppMinuteBucketSnapshot(
+                minute + 60, "chrome", new uint[KeyCatalog.Count], 45_000, 0, 0),
+        ]);
+        var idle = await repository.QueryAppUsageAsync(minute + 60, minute + 120);
+        Equal(45_000L, idle.Single().ForegroundMs);
+        Equal(0L, idle.Single().ActiveMs);
+
+        var aggregate = await repository.QueryAppAggregateAsync("chrome", minute, minute + 120);
+        Equal(3UL, aggregate.Counts[(int)KeyId.A]);
+        Equal(0UL, aggregate.Counts[(int)KeyId.B]);
+
+        var timeOfDay = await repository.QueryAppTimeOfDayAsync("chrome", minute, minute + 120);
+        Equal(3UL, timeOfDay.Aggregate(0UL, (sum, count) => sum + count));
+
+        // 应用表的写入不能污染全局统计。
+        var global = await repository.QueryAggregateAsync(minute, minute + 120);
+        Equal(0UL, global.Counts.Aggregate(0UL, (sum, count) => sum + count));
+
+        await repository.DeleteAppUsageAsync();
+        Equal(0, (await repository.QueryAppUsageAsync(minute, minute + 120)).Count);
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        Directory.Delete(directory, recursive: true);
+    }
+}
+
 static async Task LegacyMigrationMergesWalBeforeMoveAsync()
 {
     var sourceDirectory = CreateTestDirectory();
@@ -1672,7 +1864,7 @@ static async Task WheelDistanceStagesWithMinuteBucketAsync()
     Equal(0u, storedBucket!.Counts[(int)KeyId.WheelGestureUp]);
 }
 
-static async Task SchemaV1UpgradesToV2Async()
+static async Task SchemaV1UpgradesToLatestAsync()
 {
     var directory = CreateTestDirectory();
     var databasePath = Path.Combine(directory, "upgrade.db");
@@ -1754,13 +1946,20 @@ static async Task SchemaV1UpgradesToV2Async()
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         await using var verify = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
         await verify.OpenAsync();
-        Equal("2", await ReadScalarAsync(verify, "PRAGMA user_version;"));
-        Equal("2", await ReadScalarAsync(verify, "SELECT value FROM app_meta WHERE name = 'schema_version';"));
+        var expectedVersion = KeyanaRepository.CurrentSchemaVersion.ToString(CultureInfo.InvariantCulture);
+        Equal(expectedVersion, await ReadScalarAsync(verify, "PRAGMA user_version;"));
+        Equal(expectedVersion, await ReadScalarAsync(verify, "SELECT value FROM app_meta WHERE name = 'schema_version';"));
         Equal(
             "1",
             await ReadScalarAsync(
                 verify,
                 "SELECT COUNT(*) FROM pragma_table_info('minute_buckets') WHERE name = 'wheel_distance_up';"));
+        // v3 的应用表随迁移一起建好：不需要用户做任何事。
+        Equal(
+            "1",
+            await ReadScalarAsync(
+                verify,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_minute_buckets';"));
     }
     finally
     {
@@ -2320,6 +2519,79 @@ file sealed class FakeMinuteStore : IMinuteBucketStore
                 .Where(write => write.BucketStartUtc == bucketStartUtc)
                 .Select(write => write.TotalCount)
                 .ToArray();
+        }
+    }
+}
+
+/// <summary>应用维度分钟桶的内存替身：按 (分钟, 应用) 覆盖写入，便于断言归属与阈值。</summary>
+file sealed class FakeAppStore : IAppMinuteBucketStore
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<(long Minute, string App), AppMinuteBucketSnapshot> _rows = [];
+    private int _writeCount;
+
+    public bool AlwaysFail { get; set; }
+
+    public Task<IReadOnlyList<AppMinuteBucketSnapshot>> GetAppMinuteBucketsAsync(
+        long bucketStartUtc,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            IReadOnlyList<AppMinuteBucketSnapshot> rows = _rows
+                .Where(pair => pair.Key.Minute == bucketStartUtc)
+                .Select(pair => pair.Value.Copy())
+                .ToArray();
+            return Task.FromResult(rows);
+        }
+    }
+
+    public Task UpsertAppMinuteBucketsAsync(
+        IReadOnlyList<AppMinuteBucketSnapshot> rows,
+        CancellationToken cancellationToken = default)
+    {
+        lock (_gate)
+        {
+            if (AlwaysFail)
+            {
+                throw new InvalidOperationException("模拟应用表写入失败。");
+            }
+
+            foreach (var row in rows)
+            {
+                _rows[(row.BucketStartUtc, row.AppName)] = row.Copy();
+            }
+
+            _writeCount++;
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public AppMinuteBucketSnapshot? Row(long minute, string app)
+    {
+        lock (_gate)
+        {
+            return _rows.TryGetValue((minute, app), out var row) ? row.Copy() : null;
+        }
+    }
+
+    public int CountFor(long minute)
+    {
+        lock (_gate)
+        {
+            return _rows.Keys.Count(key => key.Minute == minute);
+        }
+    }
+
+    public int WriteCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _writeCount;
+            }
         }
     }
 }

@@ -10,7 +10,7 @@
          一起编译进程序集，发布脚本也从本文件读取。
          这里只写数字：渠道后缀 -dev 由构建配置决定（见 BuildInfo.DisplayVersion），
          写进版本号会让 Release 构建也带上 -dev。 -->
-    <Version>1.3.5</Version>
+    <Version>2.0.0</Version>
     <ApplicationIcon>Assets\Keyana.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

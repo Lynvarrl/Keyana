@@ -123,6 +123,7 @@ public partial class MainWindow : Window
         UpdateDurationTexts();
         InitializeActivityDefaults();
         InitializeAnalysisDefaults();
+        InitializeAppsDefaults();
         HeatmapKeyboard.SetData(
             _selectedCounts,
             new HashSet<KeyId>(),
@@ -522,9 +523,13 @@ public partial class MainWindow : Window
         try
         {
             await repository.InitializeAsync(cancellationToken);
+            // 应用表始终挂在录制器上：追踪器可以随时在设置里开关，
+            // 录制器若按「启动时是否开启」决定要不要应用维度，中途开启就写不进去了。
             recorder = await StatisticsRecorder.CreateAsync(
                 repository,
                 TimeSpan.FromSeconds(settings.FlushIntervalSeconds),
+                clock: null,
+                appStore: repository,
                 cancellationToken: cancellationToken);
 
             if (_isClosing)
@@ -536,6 +541,7 @@ public partial class MainWindow : Window
 
             _repository = repository;
             _recorder = recorder;
+            ApplyAppTrackingState();
             SaveNowButton.IsEnabled = true;
             ExportButton.IsEnabled = true;
             await RefreshStorageUiAsync(force: true);
@@ -618,6 +624,11 @@ public partial class MainWindow : Window
             if (AnalysisPage.Visibility == Visibility.Visible)
             {
                 await RefreshAnalysisAsync(force);
+            }
+
+            if (AppsPage.Visibility == Visibility.Visible)
+            {
+                await RefreshAppsAsync(force);
             }
         }
         catch (OperationCanceledException) when (_isClosing)
@@ -788,6 +799,12 @@ public partial class MainWindow : Window
         _maintenanceTimer.Stop();
         _rawInput?.Dispose();
         _rawInput = null;
+
+        // 前台追踪要在录制器之前停：停的这一刻会把最后一段前台区间交给录制器，
+        // 由随后的 DisposeAsync 一起落盘。反过来的话，退出前那一小段时长会丢。
+        _appTracker?.Dispose();
+        _appTracker = null;
+
         _lifetimeCancellation.Cancel();
 
         try

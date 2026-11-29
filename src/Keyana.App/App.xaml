@@ -616,7 +616,9 @@
         <!-- ============ 进度条（排行榜占比） ============ -->
         <Style TargetType="ProgressBar">
             <Setter Property="Height" Value="6" />
-            <Setter Property="Background" Value="{DynamicResource ChipBackgroundBrush}" />
+            <!-- 轨道用分割线色而不是 ChipBackgroundBrush：后者在深色卡片上几乎与背景同色，
+                 0% 的时候整条看起来像一条黑线。 -->
+            <Setter Property="Background" Value="{DynamicResource DividerBrush}" />
             <Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
             <Setter Property="Template">
                 <Setter.Value>

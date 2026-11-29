@@ -665,6 +665,7 @@ public partial class MainWindow
             ? HeatScaleMode.Linear
             : HeatScaleMode.SquareRoot;
         RenderHeatmap(_counter.GetSnapshot().PressedKeys);
+        RenderAppsHeatmap();
     }
 
     private void PaletteChip_Checked(object sender, RoutedEventArgs eventArgs)
@@ -680,6 +681,7 @@ public partial class MainWindow
 
         UpdateGradientBar();
         RenderHeatmap(_counter.GetSnapshot().PressedKeys);
+        RenderAppsHeatmap();
         ApplyTimelineNow();
         ActivityStrip.SetPalette(_currentPalette);
         AnalysisDailyStrip.SetPalette(_currentPalette);
