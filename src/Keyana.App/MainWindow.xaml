@@ -722,6 +722,15 @@
                             <TextBlock x:Name="AppsRangeHintText" Text="按前台应用分组，独立于其他页"
                                        Style="{StaticResource BodySecondaryText}" Margin="0,4,0,0"
                                        TextWrapping="Wrap" />
+                            <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                <ToggleButton x:Name="AppsTypingModeChip" Content="打字场景"
+                                              Style="{StaticResource ToggleChipStyle}"
+                                              ToolTip="把勾选的应用合并成一张「打字场景下的键位分布」"
+                                              Checked="AppsTypingMode_Changed" Unchecked="AppsTypingMode_Changed" />
+                                <TextBlock x:Name="AppsTypingModeHint" Style="{StaticResource CaptionText}"
+                                           VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="430"
+                                           Text="开启后勾选左侧「基本只用来打字」的应用，合并看键位分布" />
+                            </StackPanel>
                         </StackPanel>
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <RadioButton x:Name="AppsPresetRecent7Days" Content="近 7 日" Tag="Recent7Days"
@@ -819,10 +828,16 @@
                                             <DataTemplate>
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
                                                         <ColumnDefinition Width="*" />
                                                         <ColumnDefinition Width="Auto" />
                                                     </Grid.ColumnDefinitions>
-                                                    <StackPanel Margin="0,0,10,0">
+                                                    <CheckBox Grid.Column="0" IsChecked="{Binding IsTyping, Mode=OneWay}"
+                                                              Visibility="{Binding TypingVisible, Converter={StaticResource BoolToVisibility}}"
+                                                              VerticalAlignment="Top" Margin="0,2,10,0"
+                                                              ToolTip="计入打字场景"
+                                                              Click="TypingAppCheckBox_Click" />
+                                                    <StackPanel Grid.Column="1" Margin="0,0,10,0">
                                                         <TextBlock Text="{Binding DisplayName}" FontWeight="SemiBold"
                                                                    Foreground="{DynamicResource PrimaryTextBrush}"
                                                                    TextTrimming="CharacterEllipsis" />
@@ -831,7 +846,7 @@
                                                         <TextBlock Text="{Binding ActiveText}" Style="{StaticResource CaptionText}"
                                                                    Margin="0,4,0,0" TextTrimming="CharacterEllipsis" />
                                                     </StackPanel>
-                                                    <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                                                    <StackPanel Grid.Column="2" VerticalAlignment="Top">
                                                         <TextBlock Text="{Binding ForegroundText}" HorizontalAlignment="Right"
                                                                    FontWeight="SemiBold"
                                                                    Foreground="{DynamicResource PrimaryTextBrush}" />
@@ -872,28 +887,28 @@
                                 <UniformGrid Columns="3" Margin="0,0,-10,0">
                                     <Border Style="{StaticResource CardStyle}" Padding="16,14" Margin="0,0,10,0">
                                         <StackPanel>
-                                            <TextBlock Text="前台时长" Style="{StaticResource MetricLabelText}" />
+                                            <TextBlock x:Name="AppsForegroundLabel" Text="前台时长" Style="{StaticResource MetricLabelText}" />
                                             <TextBlock x:Name="AppsForegroundText" Text="—"
                                                        Style="{StaticResource MetricValueText}" Margin="0,4,0,0" />
-                                            <TextBlock Text="该应用在前台的时间" Style="{StaticResource CaptionText}"
+                                            <TextBlock x:Name="AppsForegroundCaption" Text="该应用在前台的时间" Style="{StaticResource CaptionText}"
                                                        Margin="0,2,0,0" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource CardStyle}" Padding="16,14" Margin="0,0,10,0">
                                         <StackPanel>
-                                            <TextBlock Text="活跃时长" Style="{StaticResource MetricLabelText}" />
+                                            <TextBlock x:Name="AppsActiveLabel" Text="活跃时长" Style="{StaticResource MetricLabelText}" />
                                             <TextBlock x:Name="AppsActiveText" Text="—"
                                                        Style="{StaticResource MetricValueText}" Margin="0,4,0,0" />
-                                            <TextBlock Text="其中真正有输入的时间" Style="{StaticResource CaptionText}"
+                                            <TextBlock x:Name="AppsActiveCaption" Text="其中真正有输入的时间" Style="{StaticResource CaptionText}"
                                                        Margin="0,2,0,0" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
                                     <Border Style="{StaticResource CardStyle}" Padding="16,14" Margin="0,0,10,0">
                                         <StackPanel>
-                                            <TextBlock Text="输入次数" Style="{StaticResource MetricLabelText}" />
+                                            <TextBlock x:Name="AppsCountLabel" Text="输入次数" Style="{StaticResource MetricLabelText}" />
                                             <TextBlock x:Name="AppsCountText" Text="—"
                                                        Style="{StaticResource MetricValueText}" Margin="0,4,0,0" />
-                                            <TextBlock Text="按键、鼠标与滚轮手势" Style="{StaticResource CaptionText}"
+                                            <TextBlock x:Name="AppsCountCaption" Text="按键、鼠标与滚轮手势" Style="{StaticResource CaptionText}"
                                                        Margin="0,2,0,0" TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
@@ -923,7 +938,7 @@
                                             </Grid.RowDefinitions>
                                             <StackPanel>
                                                 <TextBlock Text="按键排行榜" Style="{StaticResource CardTitleText}" />
-                                                <TextBlock Text="该应用下使用最多的键" Style="{StaticResource CaptionText}"
+                                                <TextBlock x:Name="AppsRankingCaption" Text="该应用下使用最多的键" Style="{StaticResource CaptionText}"
                                                            Margin="0,3,0,0" />
                                             </StackPanel>
                                             <Grid Grid.Row="1" Margin="0,14,0,0" MinHeight="240">
@@ -949,7 +964,7 @@
                                                                     </StackPanel>
                                                                     <TextBlock Grid.Column="2" Text="{Binding CountText}"
                                                                                HorizontalAlignment="Right" FontWeight="SemiBold" />
-                                                                    <TextBlock Grid.Column="3" Text="{Binding ShareText}"
+                                                                    <TextBlock Grid.Column="3" Text="{Binding FrequencyText}"
                                                                                HorizontalAlignment="Right"
                                                                                Foreground="{DynamicResource SecondaryTextBrush}" />
                                                                 </Grid>
@@ -964,7 +979,7 @@
                                         </Grid>
                                     </Border>
 
-                                    <Border Grid.Column="1" Style="{StaticResource CardStyle}" Padding="18,16">
+                                    <Border x:Name="AppsCategoryCard" Grid.Column="1" Style="{StaticResource CardStyle}" Padding="18,16">
                                         <StackPanel>
                                             <TextBlock Text="类别占比" Style="{StaticResource CardTitleText}" />
                                             <TextBlock Text="该应用下的输入构成" Style="{StaticResource CaptionText}"
@@ -972,9 +987,29 @@
                                             <controls:CategoryShareControl x:Name="AppsCategoryShare" Margin="0,12,0,0" />
                                         </StackPanel>
                                     </Border>
+
+                                    <!-- 打字场景模式：右列换成工效指标卡（退格纠错率）与免责说明。
+                                         类别占比此时恒为 100% 主键区、无信息量，故隐藏。 -->
+                                    <Border x:Name="AppsTypingMetricsCard" Grid.Column="1" Style="{StaticResource CardStyle}"
+                                            Padding="18,16" Visibility="Collapsed">
+                                        <StackPanel>
+                                            <TextBlock Text="退格纠错率" Style="{StaticResource CardTitleText}" />
+                                            <TextBlock x:Name="AppsBackspaceRateText" Text="—"
+                                                       Style="{StaticResource MetricValueText}" Margin="0,6,0,0" />
+                                            <TextBlock Text="Backspace ÷ 打字键总次数" Style="{StaticResource CaptionText}"
+                                                       Margin="0,2,0,0" TextWrapping="Wrap" />
+                                            <Border Height="1" Background="{DynamicResource DividerBrush}" Margin="0,12,0,10" />
+                                            <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap"
+                                                       Text="中文输入敲的是拼音：这里反映手指在键位上的运动，不是汉字或用词。" />
+                                            <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                       Text="带 Ctrl/Alt/Win 的组合键无法从聚合数据区分，快捷键里的字母仍计入。" />
+                                            <TextBlock Style="{StaticResource CaptionText}" TextWrapping="Wrap" Margin="0,6,0,0"
+                                                       Text="仅展示层筛选，不新增任何采集；可随时取消勾选。" />
+                                        </StackPanel>
+                                    </Border>
                                 </Grid>
 
-                                <Border Style="{StaticResource CardStyle}" Padding="18,16" Margin="0,14,0,0">
+                                <Border x:Name="AppsTimeOfDayCard" Style="{StaticResource CardStyle}" Padding="18,16" Margin="0,14,0,0">
                                     <StackPanel>
                                         <TextBlock Text="时段分布" Style="{StaticResource CardTitleText}" />
                                         <TextBlock Text="这个应用在一天里的哪个时段用得多" Style="{StaticResource CaptionText}"

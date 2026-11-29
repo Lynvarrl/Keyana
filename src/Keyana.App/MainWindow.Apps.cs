@@ -39,6 +39,14 @@ public partial class MainWindow
     /// <summary>列表内容的指纹。只有它变了才重建 ItemsSource，避免周期性刷新把滚动位置顶回顶部。</summary>
     private string _appsRowSignature = string.Empty;
 
+    /// <summary>打字场景模式开关。仅影响展示，不写设置；重启回到普通模式。</summary>
+    private bool _typingMode;
+    /// <summary>用户勾选进打字场景的应用集合（来自 app_tags，tag = typing）。</summary>
+    private HashSet<string> _typingApps = new(StringComparer.Ordinal);
+    private bool _typingAppsLoaded;
+    /// <summary>打字详情请求版本号：模式/勾选/区间变化时自增，异步结果回来时核对，旧结果不污染当前状态。</summary>
+    private int _typingDetailVersion;
+
     private void InitializeAppsDefaults()
     {
         var range = TimeRangeCalculator.ForPreset(TimeRangePreset.Recent7Days, DateTimeOffset.Now);
@@ -219,7 +227,9 @@ public partial class MainWindow
                     FormatAppDuration(usage.ForegroundMs),
                     $"活跃 {FormatAppDuration(usage.ActiveMs)}",
                     $"{usage.TotalCount:N0} 次",
-                    usage.ActiveShare * 100d)))
+                    usage.ActiveShare * 100d,
+                    _typingMode,
+                    _typingApps.Contains(usage.AppName))))
                 .ToArray();
 
             var previous = _appsSelectedApp;
@@ -244,7 +254,11 @@ public partial class MainWindow
             _lastAppsUiRefresh = DateTimeOffset.UtcNow;
             UpdateAppsHint();
 
-            if (AppsListBox.SelectedItem is AppRow selected)
+            if (_typingMode)
+            {
+                await RefreshTypingDetailAsync();
+            }
+            else if (AppsListBox.SelectedItem is AppRow selected)
             {
                 _appsSelectedApp = selected.Key;
                 if (listChanged || force || _appsLastCounts is null)
@@ -361,6 +375,7 @@ public partial class MainWindow
 
         try
         {
+            ApplyAppsDetailMode(typing: false);
             var aggregate = await _repository.QueryAppAggregateAsync(
                 app,
                 range.StartUtc,
@@ -414,6 +429,178 @@ public partial class MainWindow
         }
     }
 
+    /// <summary>
+    /// 打字场景模式开关。开启时加载勾选集合，列表行出现勾选框、详情换合并口径；
+    /// 关闭时完全恢复单应用行为。模式本身不写设置，重启回到普通模式。
+    /// </summary>
+    private async void AppsTypingMode_Changed(object sender, RoutedEventArgs eventArgs)
+    {
+        if (!_uiReady)
+        {
+            return;
+        }
+
+        _typingMode = AppsTypingModeChip.IsChecked == true;
+        if (_typingMode && !_typingAppsLoaded && _repository is not null)
+        {
+            try
+            {
+                var stored = await _repository.GetTypingAppsAsync(_lifetimeCancellation.Token);
+                _typingApps = new HashSet<string>(stored, StringComparer.Ordinal);
+                _typingAppsLoaded = true;
+            }
+            catch (OperationCanceledException) when (_isClosing)
+            {
+                return;
+            }
+            catch (Exception exception)
+            {
+                if (!_isClosing)
+                {
+                    AppsRangeHintText.Text = $"读取打字场景标签失败：{exception.Message}";
+                }
+            }
+        }
+
+        // 勾选框列要随模式出现/消失，强制重建一次列表。
+        _appsRowSignature = string.Empty;
+        await RefreshAppsAsync(force: true);
+    }
+
+    /// <summary>
+    /// 勾选 / 取消勾选一个应用进入打字场景。用 Click 而非 Checked/Unchecked：
+    /// 后者在列表重建、绑定赋值时也会触发，会把刷新误当成用户操作去写库。
+    /// </summary>
+    private async void TypingAppCheckBox_Click(object sender, RoutedEventArgs eventArgs)
+    {
+        if (!_uiReady || _repository is null || sender is not CheckBox { DataContext: AppRow row } checkBox)
+        {
+            return;
+        }
+
+        var app = row.Key;
+        var included = checkBox.IsChecked == true;
+        if (included)
+        {
+            _typingApps.Add(app);
+        }
+        else
+        {
+            _typingApps.Remove(app);
+        }
+
+        try
+        {
+            await _repository.SetTypingAppAsync(app, included, _lifetimeCancellation.Token);
+        }
+        catch (OperationCanceledException) when (_isClosing)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            if (!_isClosing)
+            {
+                AppsRangeHintText.Text = $"保存打字场景标签失败：{exception.Message}";
+            }
+        }
+
+        await RefreshTypingDetailAsync();
+    }
+
+    /// <summary>
+    /// 打字场景详情：把勾选应用的分钟直方图合并、按打字键白名单过滤，再算每千键频率与退格率。
+    /// 详情恒为合并结果，不随列表选中项切换；空勾选集显示引导文案。
+    /// </summary>
+    private async Task RefreshTypingDetailAsync()
+    {
+        if (_repository is null || _appsRange is not { } range)
+        {
+            ShowAppsNoSelection();
+            return;
+        }
+
+        var version = ++_typingDetailVersion;
+        var apps = _typingApps.OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        if (apps.Length == 0)
+        {
+            _appsLastCounts = null;
+            _appsLastTimeOfDay = null;
+            AppsDetailPanel.Visibility = Visibility.Collapsed;
+            AppsNoSelectionText.Visibility = Visibility.Visible;
+            AppsNoSelectionText.Text = "勾选左侧「计入打字场景」的应用，这里会合并显示它们的打字键位分布。";
+            return;
+        }
+
+        try
+        {
+            // SQLite 的异步是同步封装，丢线程池避免卡 UI（与 Timeline 页一致）。
+            var aggregate = await Task.Run(
+                () => _repository.QueryAppsAggregateAsync(apps, range.StartUtc, range.EndUtc, _lifetimeCancellation.Token));
+            // 结果归属核对：模式已关闭、或期间又发起了新请求，旧结果一律丢弃。
+            if (version != _typingDetailVersion || !_typingMode)
+            {
+                return;
+            }
+
+            var counted = TypingKeySet.Filter(aggregate.Counts);
+            var metrics = TypingMetrics.Compute(counted);
+
+            ApplyAppsDetailMode(typing: true);
+            AppsDetailPanel.Visibility = Visibility.Visible;
+            AppsNoSelectionText.Visibility = Visibility.Collapsed;
+
+            long foregroundMs = 0;
+            long activeMs = 0;
+            foreach (var app in apps)
+            {
+                if (_appsUsageByKey.TryGetValue(app, out var usage))
+                {
+                    foregroundMs += usage.ForegroundMs;
+                    activeMs += usage.ActiveMs;
+                }
+            }
+
+            AppsForegroundText.Text = FormatAppDuration(foregroundMs);
+            AppsActiveText.Text = FormatAppDuration(activeMs);
+            AppsCountText.Text = metrics.Total.ToString("N0");
+
+            _appsLastCounts = counted;
+            RenderAppsHeatmap();
+            AppsHeatmapHintText.Text = $"打字场景 · {apps.Length} 个应用 · {FormatRangeShort(range)}";
+
+            AppsRankingList.ItemsSource = BuildRankingRows(counted, metrics.Total, metrics.PerMille);
+            AppsRankingEmptyText.Visibility = metrics.Total == 0 ? Visibility.Visible : Visibility.Collapsed;
+            AppsBackspaceRateText.Text = $"{metrics.BackspaceRate * 100:F1}%";
+        }
+        catch (OperationCanceledException) when (_isClosing)
+        {
+        }
+        catch (Exception exception)
+        {
+            if (!_isClosing)
+            {
+                AppsHeatmapHintText.Text = $"读取失败：{exception.Message}";
+            }
+        }
+    }
+
+    /// <summary>按模式切换详情区的文案与卡片可见性：打字模式隐藏类别占比与时段分布，露出工效卡。</summary>
+    private void ApplyAppsDetailMode(bool typing)
+    {
+        AppsForegroundLabel.Text = typing ? "前台时长（合并）" : "前台时长";
+        AppsActiveLabel.Text = typing ? "活跃时长（合并）" : "活跃时长";
+        AppsCountLabel.Text = typing ? "打字键次数" : "输入次数";
+        AppsForegroundCaption.Text = typing ? "勾选应用合计" : "该应用在前台的时间";
+        AppsActiveCaption.Text = typing ? "勾选应用合计" : "其中真正有输入的时间";
+        AppsCountCaption.Text = typing ? "白名单过滤后的打字键" : "按键、鼠标与滚轮手势";
+        AppsRankingCaption.Text = typing ? "勾选应用合并 · 右列为每千键频率" : "该应用下使用最多的键";
+        AppsRankingEmptyText.Text = typing ? "勾选应用暂无打字输入" : "这个应用暂无输入";
+        AppsCategoryCard.Visibility = typing ? Visibility.Collapsed : Visibility.Visible;
+        AppsTypingMetricsCard.Visibility = typing ? Visibility.Visible : Visibility.Collapsed;
+        AppsTimeOfDayCard.Visibility = typing ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     /// <summary>色阶、配色、配列变化时按上一次的数据原样重画，不用等下一次查询。</summary>
     private void RenderAppsHeatmap()
     {
@@ -451,6 +638,7 @@ public partial class MainWindow
         _appsLastTimeOfDay = null;
         AppsDetailPanel.Visibility = Visibility.Collapsed;
         AppsNoSelectionText.Visibility = Visibility.Visible;
+        AppsNoSelectionText.Text = "选择左侧的应用，查看它的按键热力图、排行榜与时段分布";
     }
 
     /// <summary>
@@ -640,7 +828,9 @@ internal sealed record AppRow(
     string ForegroundText,
     string ActiveText,
     string CountText,
-    double Share)
+    double Share,
+    bool TypingVisible,
+    bool IsTyping)
 {
     /// <summary>存储里的原始应用名，显示名只用于展示。</summary>
     public string Key => Usage.AppName;

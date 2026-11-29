@@ -7,7 +7,7 @@ namespace Keyana.Storage;
 
 public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore, IAppMinuteBucketStore
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
 
     /// <summary>
     /// 版本 n-1 → n 的增量 DDL 清单。新增版本时在这里追加一条
@@ -22,6 +22,9 @@ public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore, IAppMinu
     ///
     /// v3：新增应用维度的分钟表。全局 minute_buckets 一行不动，应用表只做旁路记录：
     /// 历史数据没有应用标签，无法回填，应用页从升级之后才开始有数据。
+    ///
+    /// v4：新增 app_tags 标签表，承载用户主动勾选的「打字场景」应用集合。只是本地布尔
+    /// 元数据，不新增任何采集，也不改任何统计口径；默认空表，全部由用户勾选写入。
     /// </summary>
     private static readonly (int TargetVersion, string Sql)[] SchemaMigrations =
     [
@@ -45,6 +48,13 @@ public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore, IAppMinu
 
             CREATE INDEX IF NOT EXISTS idx_app_minute_buckets_app
                 ON app_minute_buckets(app_name, bucket_start_utc);
+            """),
+        (4, """
+            CREATE TABLE IF NOT EXISTS app_tags (
+                app_name TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                PRIMARY KEY (app_name, tag)
+            ) WITHOUT ROWID;
             """),
     ];
 
@@ -386,6 +396,55 @@ public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore, IAppMinu
         return new StatisticsAggregate(startUtc, endUtc, totals);
     }
 
+    /// <summary>
+    /// 多个应用在区间内的合并按键计数：一条 SQL 用参数化 IN 列表一次扫完，
+    /// 不循环调 <see cref="QueryAppAggregateAsync"/>。空集合返回全零向量。
+    /// 与单应用查询同样只扫分钟表，跨度由界面限制在 90 天以内。
+    /// </summary>
+    public async Task<StatisticsAggregate> QueryAppsAggregateAsync(
+        IReadOnlyList<string> appNames,
+        long startUtc,
+        long endUtc,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(appNames);
+        ValidateRange(startUtc, endUtc);
+        var totals = new ulong[KeyCatalog.Count];
+        if (appNames.Count == 0)
+        {
+            return new StatisticsAggregate(startUtc, endUtc, totals);
+        }
+
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        // 参数名由程序生成（$app0、$app1…），应用名本身一律走参数，不拼进 SQL 文本。
+        var parameterNames = new string[appNames.Count];
+        for (var index = 0; index < appNames.Count; index++)
+        {
+            var name = $"$app{index}";
+            parameterNames[index] = name;
+            command.Parameters.AddWithValue(name, appNames[index]);
+        }
+
+        command.CommandText = $"""
+            SELECT keymap_version, counts
+            FROM app_minute_buckets
+            WHERE app_name IN ({string.Join(", ", parameterNames)})
+              AND bucket_start_utc >= $start AND bucket_start_utc < $end;
+            """;
+        command.Parameters.AddWithValue("$start", startUtc);
+        command.Parameters.AddWithValue("$end", endUtc);
+
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ValidateKeyMapVersion(reader.GetInt32(0));
+            AddCounts(totals, CountVectorCodec.Decode((byte[])reader[1]));
+        }
+
+        return new StatisticsAggregate(startUtc, endUtc, totals);
+    }
+
     /// <summary>单个应用按本地时间的 24 小时分布（1440 个分钟槽位，与全局时段分布同构）。</summary>
     public async Task<ulong[]> QueryAppTimeOfDayAsync(
         string appName,
@@ -429,6 +488,45 @@ public sealed class KeyanaRepository : IDisposable, IMinuteBucketStore, IAppMinu
         await ExecuteNonQueryAsync(
             connection, transaction, "DELETE FROM app_minute_buckets;", cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+    }
+
+    /// <summary>读取用户勾选进「打字场景」的应用集合（tag = typing）。只读本地标签，不碰统计。</summary>
+    public async Task<IReadOnlySet<string>> GetTypingAppsAsync(CancellationToken cancellationToken = default)
+    {
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT app_name FROM app_tags WHERE tag = 'typing';";
+
+        var apps = new HashSet<string>(StringComparer.Ordinal);
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            apps.Add(reader.GetString(0));
+        }
+
+        return apps;
+    }
+
+    /// <summary>
+    /// 勾选 / 取消勾选一个应用进入「打字场景」。勾选=插入一行，取消=删除该行。
+    /// 只是用户主动分类的本地布尔元数据：不预置、不自动写、不影响任何采集与统计口径。
+    /// </summary>
+    public async Task SetTypingAppAsync(
+        string appName,
+        bool included,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(appName);
+        await using var connection = await OpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = included
+            ? """
+              INSERT INTO app_tags(app_name, tag) VALUES($app, 'typing')
+              ON CONFLICT(app_name, tag) DO NOTHING;
+              """
+            : "DELETE FROM app_tags WHERE app_name = $app AND tag = 'typing';";
+        command.Parameters.AddWithValue("$app", appName);
+        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public async Task<StatisticsAggregate> QueryAggregateAsync(

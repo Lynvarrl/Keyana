@@ -13,7 +13,13 @@ public sealed class KeyRankRow
 
     public required double Share { get; init; }
 
+    /// <summary>每千键频率（仅打字场景排行填充）；为 null 时右列回退到百分比占比。</summary>
+    public double? PerMille { get; init; }
+
     public string CountText => Count.ToString("N0");
 
     public string ShareText => Share >= 10 ? $"{Share:F1}%" : $"{Share:F2}%";
+
+    /// <summary>排行右列文本：打字场景显示每千键频率（‰），其余场景显示百分比占比。</summary>
+    public string FrequencyText => PerMille is { } value ? $"{value:F1}‰" : ShareText;
 }

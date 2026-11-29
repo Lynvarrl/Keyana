@@ -229,7 +229,10 @@ public partial class MainWindow
         }
     }
 
-    private static IReadOnlyList<KeyRankRow> BuildRankingRows(ulong[] counts, ulong total)
+    private static IReadOnlyList<KeyRankRow> BuildRankingRows(
+        ulong[] counts,
+        ulong total,
+        IReadOnlyList<double>? perMille = null)
     {
         return KeyCatalog.Definitions
             .Select(definition => (Definition: definition, Count: counts[(int)definition.Id]))
@@ -244,6 +247,7 @@ public partial class MainWindow
                 Category = item.Definition.Category,
                 Count = item.Count,
                 Share = total == 0 ? 0 : item.Count * 100d / total,
+                PerMille = perMille is null ? null : perMille[(int)item.Definition.Id],
             })
             .ToArray();
     }

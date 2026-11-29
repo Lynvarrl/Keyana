@@ -62,6 +62,15 @@ var tests = new (string Name, Func<Task> Run)[]
     ("低于 3 秒的前台会话不写应用行但计入全局", ShortForegroundSessionIsDroppedFromAppViewAsync),
     ("零输入的前台分钟只写应用行", PresenceOnlyMinuteWritesAppRowWithoutGlobalRowAsync),
     ("应用维度读写与聚合", AppMinuteTablesRoundTripAsync),
+    ("打字键白名单纳入字母数字标点与控制键", Sync(TypingKeySetIncludesTypingKeys)),
+    ("打字键白名单排除修饰键功能键导航小键盘鼠标", Sync(TypingKeySetExcludesNonTypingKeys)),
+    ("打字键过滤清零白名单外按键且不改输入", Sync(TypingKeySetFilterZeroesNonTyping)),
+    ("每千键频率按打字总量归一化", Sync(TypingMetricsPerMilleNormalizes)),
+    ("退格纠错率等于退格除以打字总量", Sync(TypingMetricsBackspaceRate)),
+    ("空与全零打字向量返回全零不抛异常", Sync(TypingMetricsEmptyAndZeroReturnZero)),
+    ("批量应用聚合等于逐个相加", BatchAggregateEqualsSumOfIndividualsAsync),
+    ("打字场景标签勾选读写与取消", TypingTagsRoundTripAsync),
+    ("v4 迁移保留全局与应用旧数据", SchemaV4KeepsAppDataAsync),
     ("旧数据库迁移先把 WAL 并回主库", LegacyMigrationMergesWalBeforeMoveAsync),
     ("旧数据库被占用时拒绝迁移", LegacyMigrationRefusesWhileLockedAsync),
     ("设置文件语法损坏时降级为默认值", CorruptSettingsFallBackToDefaultsAsync),
@@ -1131,6 +1140,261 @@ static async Task AppMinuteTablesRoundTripAsync()
 
         await repository.DeleteAppUsageAsync();
         Equal(0, (await repository.QueryAppUsageAsync(minute, minute + 120)).Count);
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        Directory.Delete(directory, recursive: true);
+    }
+}
+
+static void TypingKeySetIncludesTypingKeys()
+{
+    Equal(51, TypingKeySet.All.Count);
+    foreach (var key in new[]
+             {
+                 KeyId.A, KeyId.Z, KeyId.Digit0, KeyId.Digit5, KeyId.Grave, KeyId.Slash,
+                 KeyId.Semicolon, KeyId.Apostrophe, KeyId.Space, KeyId.Backspace, KeyId.Enter, KeyId.Tab,
+             })
+    {
+        Equal(true, TypingKeySet.Contains(key));
+    }
+}
+
+static void TypingKeySetExcludesNonTypingKeys()
+{
+    foreach (var key in new[]
+             {
+                 KeyId.LeftShift, KeyId.RightShift, KeyId.CapsLock, KeyId.LeftControl, KeyId.RightControl,
+                 KeyId.LeftAlt, KeyId.LeftWindows, KeyId.Application, KeyId.Escape, KeyId.F1, KeyId.F13,
+                 KeyId.ArrowUp, KeyId.Insert, KeyId.Delete, KeyId.NumpadEnter, KeyId.Numpad5, KeyId.NumLock,
+                 KeyId.Oem102, KeyId.MouseLeftButton, KeyId.MouseWheelUp, KeyId.WheelGestureUp, KeyId.VolumeUp,
+             })
+    {
+        Equal(false, TypingKeySet.Contains(key));
+    }
+}
+
+static void TypingKeySetFilterZeroesNonTyping()
+{
+    var counts = new ulong[KeyCatalog.Count];
+    counts[(int)KeyId.A] = 10;
+    counts[(int)KeyId.Space] = 4;
+    counts[(int)KeyId.Backspace] = 2;
+    counts[(int)KeyId.LeftShift] = 5;
+    counts[(int)KeyId.Numpad5] = 7;
+    counts[(int)KeyId.MouseLeftButton] = 3;
+
+    var filtered = TypingKeySet.Filter(counts);
+    Equal(KeyCatalog.Count, filtered.Length);
+    Equal(10UL, filtered[(int)KeyId.A]);
+    Equal(4UL, filtered[(int)KeyId.Space]);
+    Equal(2UL, filtered[(int)KeyId.Backspace]);
+    Equal(0UL, filtered[(int)KeyId.LeftShift]);
+    Equal(0UL, filtered[(int)KeyId.Numpad5]);
+    Equal(0UL, filtered[(int)KeyId.MouseLeftButton]);
+    // 过滤是展示层操作，不能改动输入数组。
+    Equal(5UL, counts[(int)KeyId.LeftShift]);
+}
+
+static void TypingMetricsPerMilleNormalizes()
+{
+    var counts = new ulong[KeyCatalog.Count];
+    counts[(int)KeyId.A] = 500;
+    counts[(int)KeyId.Space] = 300;
+    counts[(int)KeyId.Backspace] = 200;
+
+    var metrics = TypingMetrics.Compute(counts);
+    Equal(1000UL, metrics.Total);
+    Equal(500d, metrics.PerMille[(int)KeyId.A]);
+    Equal(300d, metrics.PerMille[(int)KeyId.Space]);
+    Equal(200d, metrics.PerMille[(int)KeyId.Backspace]);
+    Equal(0d, metrics.PerMille[(int)KeyId.LeftShift]);
+}
+
+static void TypingMetricsBackspaceRate()
+{
+    var counts = new ulong[KeyCatalog.Count];
+    counts[(int)KeyId.Backspace] = 1;
+    counts[(int)KeyId.A] = 9;
+
+    var metrics = TypingMetrics.Compute(counts);
+    Equal(10UL, metrics.Total);
+    Equal(0.1d, metrics.BackspaceRate);
+}
+
+static void TypingMetricsEmptyAndZeroReturnZero()
+{
+    var zero = TypingMetrics.Compute(new ulong[KeyCatalog.Count]);
+    Equal(0UL, zero.Total);
+    Equal(0d, zero.BackspaceRate);
+    Equal(KeyCatalog.Count, zero.PerMille.Count);
+    foreach (var value in zero.PerMille)
+    {
+        Equal(0d, value);
+    }
+
+    var empty = TypingMetrics.Compute(Array.Empty<ulong>());
+    Equal(0UL, empty.Total);
+    Equal(0d, empty.BackspaceRate);
+    Equal(0, empty.PerMille.Count);
+}
+
+static async Task BatchAggregateEqualsSumOfIndividualsAsync()
+{
+    var directory = CreateTestDirectory();
+    var databasePath = Path.Combine(directory, "batch.db");
+    const long minute = 1_800_000_000;
+    try
+    {
+        using var repository = new KeyanaRepository(databasePath);
+        await repository.InitializeAsync();
+        await repository.UpsertAppMinuteBucketsAsync(
+        [
+            new AppMinuteBucketSnapshot(minute, "chrome", NewCounts((KeyId.A, 3), (KeyId.Space, 2)), 60_000, 0, 0),
+            new AppMinuteBucketSnapshot(minute, "devenv", NewCounts((KeyId.B, 5), (KeyId.Backspace, 1)), 60_000, 0, 0),
+            new AppMinuteBucketSnapshot(minute + 60, "notepad", NewCounts((KeyId.A, 4)), 60_000, 0, 0),
+            new AppMinuteBucketSnapshot(minute, "game", NewCounts((KeyId.C, 9)), 60_000, 0, 0),
+        ]);
+
+        var apps = new[] { "chrome", "devenv", "notepad" };
+        var batch = await repository.QueryAppsAggregateAsync(apps, minute, minute + 120);
+        Equal(7UL, batch.Counts[(int)KeyId.A]);
+        Equal(2UL, batch.Counts[(int)KeyId.Space]);
+        Equal(5UL, batch.Counts[(int)KeyId.B]);
+        Equal(1UL, batch.Counts[(int)KeyId.Backspace]);
+        // 未勾选的应用不计入。
+        Equal(0UL, batch.Counts[(int)KeyId.C]);
+
+        // 批量结果必须等于逐个单应用查询相加。
+        var sum = new ulong[KeyCatalog.Count];
+        foreach (var app in apps)
+        {
+            var single = await repository.QueryAppAggregateAsync(app, minute, minute + 120);
+            for (var index = 0; index < sum.Length; index++)
+            {
+                sum[index] += single.Counts[index];
+            }
+        }
+
+        for (var index = 0; index < sum.Length; index++)
+        {
+            Equal(sum[index], batch.Counts[index]);
+        }
+
+        var empty = await repository.QueryAppsAggregateAsync(Array.Empty<string>(), minute, minute + 120);
+        Equal(0UL, empty.Counts.Aggregate(0UL, (total, count) => total + count));
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        Directory.Delete(directory, recursive: true);
+    }
+}
+
+static async Task TypingTagsRoundTripAsync()
+{
+    var directory = CreateTestDirectory();
+    var databasePath = Path.Combine(directory, "tags.db");
+    const long minute = 1_800_000_000;
+    try
+    {
+        using var repository = new KeyanaRepository(databasePath);
+        await repository.InitializeAsync();
+        // 默认不预置任何应用。
+        Equal(0, (await repository.GetTypingAppsAsync()).Count);
+
+        await repository.SetTypingAppAsync("chrome", true);
+        await repository.SetTypingAppAsync("devenv", true);
+        await repository.SetTypingAppAsync("chrome", true); // 重复勾选幂等
+        var apps = await repository.GetTypingAppsAsync();
+        Equal(2, apps.Count);
+        Equal(true, apps.Contains("chrome"));
+        Equal(true, apps.Contains("devenv"));
+
+        await repository.SetTypingAppAsync("chrome", false);
+        var after = await repository.GetTypingAppsAsync();
+        Equal(1, after.Count);
+        Equal(false, after.Contains("chrome"));
+        Equal(true, after.Contains("devenv"));
+
+        // 标签只是本地元数据，不影响应用统计与全局统计。
+        await repository.UpsertAppMinuteBucketsAsync(
+        [
+            new AppMinuteBucketSnapshot(minute, "chrome", NewCounts((KeyId.A, 3)), 60_000, 0, 0),
+        ]);
+        var usage = await repository.QueryAppUsageAsync(minute, minute + 60);
+        Equal(1, usage.Count);
+        Equal(3UL, usage.Single().TotalCount);
+        var global = await repository.QueryAggregateAsync(minute, minute + 60);
+        Equal(0UL, global.Counts.Aggregate(0UL, (total, count) => total + count));
+    }
+    finally
+    {
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        Directory.Delete(directory, recursive: true);
+    }
+}
+
+static async Task SchemaV4KeepsAppDataAsync()
+{
+    var directory = CreateTestDirectory();
+    var databasePath = Path.Combine(directory, "v4.db");
+    const long minute = 1_800_000_000;
+    var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+    {
+        DataSource = databasePath,
+    }.ToString();
+    try
+    {
+        // 先用当前程序建库并写入全局行与应用行。
+        using (var repository = new KeyanaRepository(databasePath))
+        {
+            await repository.InitializeAsync();
+            await repository.UpsertMinuteBucketAsync(new MinuteBucketSnapshot(minute, NewCounts((KeyId.A, 7))));
+            await repository.UpsertAppMinuteBucketsAsync(
+            [
+                new AppMinuteBucketSnapshot(minute, "chrome", NewCounts((KeyId.B, 5), (KeyId.Space, 2)), 60_000, 0, 0),
+            ]);
+        }
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+        // 模拟 v3 旧库：去掉 v4 才有的 app_tags，把版本标记回 3（其余表与数据原样保留）。
+        await using (var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString))
+        {
+            await connection.OpenAsync();
+            await ExecuteAsync(connection, "DROP TABLE app_tags;");
+            await ExecuteAsync(connection, "PRAGMA user_version=3;");
+            await ExecuteAsync(connection, "UPDATE app_meta SET value='3' WHERE name='schema_version';");
+        }
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+        // 升级到 v4：全局与应用旧数据一格不少，app_tags 建出且默认空。
+        using (var repository = new KeyanaRepository(databasePath))
+        {
+            await repository.InitializeAsync();
+            var global = await repository.QueryAggregateAsync(minute, minute + 60);
+            Equal(7UL, global.Counts[(int)KeyId.A]);
+            var app = await repository.QueryAppAggregateAsync("chrome", minute, minute + 60);
+            Equal(5UL, app.Counts[(int)KeyId.B]);
+            Equal(2UL, app.Counts[(int)KeyId.Space]);
+            Equal(1, (await repository.QueryAppUsageAsync(minute, minute + 60)).Count);
+            Equal(0, (await repository.GetTypingAppsAsync()).Count);
+        }
+
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        await using var verify = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
+        await verify.OpenAsync();
+        var expected = KeyanaRepository.CurrentSchemaVersion.ToString(CultureInfo.InvariantCulture);
+        Equal(expected, await ReadScalarAsync(verify, "PRAGMA user_version;"));
+        Equal(expected, await ReadScalarAsync(verify, "SELECT value FROM app_meta WHERE name='schema_version';"));
+        Equal(
+            "1",
+            await ReadScalarAsync(
+                verify,
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'app_tags';"));
     }
     finally
     {

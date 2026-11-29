@@ -336,6 +336,36 @@
             </Setter>
         </Style>
 
+        <!-- 打字场景模式开关：外观与范围 chip 一致，但用 ToggleButton——它是独立开关，
+             不是一组互斥选项，所以不能套用 RadioButton 的 ChipStyle。 -->
+        <Style x:Key="ToggleChipStyle" TargetType="ToggleButton">
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+            <Setter Property="FontSize" Value="{DynamicResource FontSizeSmall}" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Margin" Value="0,0,8,0" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ToggleButton">
+                        <Grid>
+                            <Border x:Name="Root" Background="Transparent" CornerRadius="10"
+                                    SnapsToDevicePixels="True" />
+                            <controls:HoverTint CornerRadius="10" Background="{DynamicResource OverlayTintBrush}"
+                                                HoverOpacity="0.06" PressOpacity="0.12" />
+                            <ContentPresenter Margin="13,6" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Root" Property="Background" Value="{DynamicResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource OnAccentTextBrush}" />
+                                <Setter Property="FontWeight" Value="SemiBold" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- 筛选按钮：外观与范围 chip 一致，Tag 设为 Active 时显示为「已启用」。
              用 Button 而不是 RadioButton，因为它不是一组互斥选项，点一次是打开面板。 -->
         <Style x:Key="FilterChipButtonStyle" TargetType="Button">
